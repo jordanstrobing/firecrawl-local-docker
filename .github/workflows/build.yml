@@ -144,11 +144,14 @@ jobs:
     if: needs.plan.outputs.build == 'true'
     strategy:
       matrix:
+        # The image builds stay on 24.04 for now: the "Protect main" ruleset
+        # requires these exact check names (build (amd64, ubuntu-24.04) and
+        # build (arm64, ubuntu-24.04-arm)). Move them together with the ruleset.
         include:
           - arch: amd64
-            runner: ubuntu-26.04
+            runner: ubuntu-24.04
           - arch: arm64
-            runner: ubuntu-26.04-arm
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:

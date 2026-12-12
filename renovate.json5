@@ -7,11 +7,14 @@
   minimumReleaseAge: '7 days',
   internalChecksFilter: 'strict',
 
-  // Merge straight to main, without a pull request, once lint and build
-  // pass on the renovate/* branch. Renovate opens a pull request only when
-  // a check fails or stays pending, or for a major version (below).
+  // Main is protected by the "Protect main" ruleset, which only accepts
+  // changes through a pull request with passing checks. So each update gets
+  // a short-lived pull request that Renovate merges itself once lint and
+  // build pass (repository auto-merge is off, hence platformAutomerge).
+  // Failing updates and major versions stay open for a person.
   automerge: true,
-  automergeType: 'branch',
+  automergeType: 'pr',
+  platformAutomerge: false,
 
   packageRules: [
     {
@@ -24,13 +27,6 @@
       matchManagers: ['github-actions'],
       matchUpdateTypes: ['minor', 'patch', 'digest', 'pin', 'pinDigest'],
       groupName: 'GitHub Actions',
-    },
-    {
-      description: 'The smoke test fixture: use a short-lived pull request so the full build and smoke test run on it (pushes to main that only touch test/ do not publish an image).',
-      matchManagers: ['docker-compose'],
-      matchFileNames: ['test/**'],
-      automergeType: 'pr',
-      platformAutomerge: false,
     },
     {
       description: 'The published image floats on latest; strobe pulls it nightly.',

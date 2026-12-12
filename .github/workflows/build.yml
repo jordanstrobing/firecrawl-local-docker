@@ -3,15 +3,14 @@ name: build
 # Daily: rebuild when crates.io has a new Firecrawl Local, Debian has a new
 # Chromium, or Debian has updates for any package in the published image.
 # Pushes to main that change the image, and manual runs on main, rebuild and
-# publish. Every pull request, and every Renovate branch that touches the
-# image, builds and tests without publishing, so Renovate only merges an
-# update after the image passed its smoke test.
+# publish. Every pull request builds and tests without publishing, so the
+# build is always there to be a required check.
 on:
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
   push:
-    branches: [main, "renovate/**"]
+    branches: [main]
     paths:
       - Dockerfile
       - .dockerignore

@@ -27,7 +27,8 @@ ARG CHROMIUM_VERSION
 # Both Chromium packages are pinned together: apt only installs the newest
 # chromium-common, so an older pin would fail. Nothing else is pinned, so every
 # rebuild picks up Debian's security fixes.
-# curl is for the health check; tini reaps Chromium's orphaned processes.
+# tini reaps Chromium's orphaned processes. No curl: the health check uses bash's
+# /dev/tcp, so curl and libcurl (and their CVEs) stay out of the image.
 # The fonts let screenshots show non-Latin scripts, CJK and emoji instead of
 # empty boxes (about 70 MB); page text doesn't depend on them.
 # Skip what a headless container never loads (about 220 MB): Mesa's GPU driver
@@ -42,7 +43,7 @@ RUN printf 'path-exclude=%s\n' '/usr/lib/*/libLLVM*' '/usr/lib/*/libgallium*' '/
  && apt-get install -y --no-install-recommends \
       "chromium-headless-shell${CHROMIUM_VERSION:+=$CHROMIUM_VERSION}" \
       "chromium-common${CHROMIUM_VERSION:+=$CHROMIUM_VERSION}" \
-      ca-certificates curl tini \
+      ca-certificates tini \
       fonts-liberation fonts-noto-core fonts-noto-color-emoji fonts-wqy-zenhei \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 10001 firecrawl \
@@ -69,9 +70,9 @@ ENV FIRECRAWL_CHROME_PATH=/usr/local/bin/chromium
 USER 10001:10001
 WORKDIR /home/firecrawl
 EXPOSE 3002
-# /health needs the token like every other route. It goes through stdin so it
-# doesn't show in the process list.
+# /health needs the token like every other route. printf is a bash builtin, so
+# the token never shows in the process list.
 HEALTHCHECK --timeout=5s --start-period=15s \
-  CMD ["sh", "-c", "printf 'Authorization: Bearer %s\\n' \"$FIRECRAWL_LOCAL_TOKEN\" | curl -fsS -o /dev/null -H @- http://127.0.0.1:3002/health"]
+  CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3002 && printf 'GET /health HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nAuthorization: Bearer %s\\r\\nConnection: close\\r\\n\\r\\n' \"$FIRECRAWL_LOCAL_TOKEN\" >&3 && IFS= read -r -t 4 status <&3 && [[ $status == 'HTTP/1.'?' 200'* ]]"]
 ENTRYPOINT ["/usr/bin/tini", "--", "firecrawl-local"]
 CMD ["serve", "--host", "0.0.0.0"]

@@ -29,7 +29,7 @@ env:
 
 jobs:
   plan:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       firecrawl: ${{ steps.versions.outputs.firecrawl }}
@@ -143,6 +143,9 @@ jobs:
     if: needs.plan.outputs.build == 'true'
     strategy:
       matrix:
+        # The image builds stay on 24.04 for now: the "Protect main" ruleset
+        # requires these exact check names (build (amd64, ubuntu-24.04) and
+        # build (arm64, ubuntu-24.04-arm)). Move them together with the ruleset.
         include:
           - arch: amd64
             runner: ubuntu-24.04
@@ -246,7 +249,7 @@ jobs:
   publish:
     needs: [plan, build]
     if: needs.plan.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       packages: write

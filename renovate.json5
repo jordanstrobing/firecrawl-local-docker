@@ -1,0 +1,46 @@
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: ['config:recommended'],
+
+  // Wait a week before taking a new release, so a compromised one is
+  // usually caught and pulled first (same cooldown Dependabot had).
+  minimumReleaseAge: '7 days',
+  internalChecksFilter: 'strict',
+
+  // Merge straight to main, without a pull request, once lint and build
+  // pass on the renovate/* branch. Renovate opens a pull request only when
+  // a check fails or stays pending, or for a major version (below).
+  automerge: true,
+  automergeType: 'branch',
+
+  packageRules: [
+    {
+      description: 'Major versions wait for a person.',
+      matchUpdateTypes: ['major'],
+      automerge: false,
+    },
+    {
+      description: 'One branch for all action updates, like the old Dependabot group.',
+      matchManagers: ['github-actions'],
+      matchUpdateTypes: ['minor', 'patch', 'digest', 'pin', 'pinDigest'],
+      groupName: 'GitHub Actions',
+    },
+    {
+      description: 'The smoke test fixture: use a short-lived pull request so the full build and smoke test run on it (pushes to main that only touch test/ do not publish an image).',
+      matchManagers: ['docker-compose'],
+      matchFileNames: ['test/**'],
+      automergeType: 'pr',
+      platformAutomerge: false,
+    },
+    {
+      description: 'The published image floats on latest; strobe pulls it nightly.',
+      matchManagers: ['docker-compose'],
+      matchFileNames: ['compose.yaml'],
+      enabled: false,
+    },
+  ],
+
+  // The Dockerfile's base images float on purpose: the daily build workflow
+  // rebuilds on fresh bases, and pins Firecrawl Local and Chromium itself.
+  dockerfile: { enabled: false },
+}

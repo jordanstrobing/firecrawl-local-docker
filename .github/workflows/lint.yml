@@ -2,7 +2,8 @@ name: lint
 
 on:
   push:
-    branches: [main]
+    # Renovate merges its branches without a pull request once checks pass.
+    branches: [main, "renovate/**"]
   pull_request:
 
 permissions: {}

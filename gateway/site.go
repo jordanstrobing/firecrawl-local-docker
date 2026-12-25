@@ -23,6 +23,7 @@ func (t *tools) searchSite(ctx context.Context, e *engine, in siteInput) ([]mcp.
 	if strings.TrimSpace(in.Find) == "" {
 		return nil, errors.New("say what to find. To list a site's pages, use map_site")
 	}
+	in.URL = address(in.URL)
 	limit := 20
 	if in.Limit > 0 {
 		limit = min(in.Limit, 50)
@@ -47,7 +48,12 @@ func (t *tools) searchSite(ctx context.Context, e *engine, in siteInput) ([]mcp.
 		}
 	}
 	if len(read) == 0 {
-		return nil, fmt.Errorf("none of the %d pages tried could be read", len(docs))
+		for _, doc := range docs {
+			if doc != nil {
+				return nil, errors.New(describe(doc, doc.problem()))
+			}
+		}
+		return nil, errors.New("none of the site's pages could be read")
 	}
 	summary := fmt.Sprintf("Read the %d most likely pages of %d.", len(read), known)
 	if followed {
@@ -103,16 +109,22 @@ func (e *engine) likelyPages(ctx context.Context, start, query string) (likely [
 	for u, description := range described {
 		byName[pageName(u)] = description
 	}
-	seen := map[string]bool{}
+	seen := map[string]int{} // where in pages each one is, whatever its language
 	var pages []passage
 	for _, u := range urls {
-		if seen[u] || !strings.HasPrefix(u, section) {
+		if !strings.HasPrefix(u, section) {
 			continue
 		}
-		seen[u] = true
 		// The part all of these addresses share says nothing about any of them.
 		name := strings.TrimPrefix(u, section)
-		pages = append(pages, passage{section: name, text: cmp.Or(described[u], byName[pageName(u)])})
+		page := passage{section: name, text: cmp.Or(described[u], byName[pageName(u)])}
+		plain := language.ReplaceAllString("/"+name, "/")
+		if i, ok := seen[plain]; !ok {
+			seen[plain] = len(pages)
+			pages = append(pages, page)
+		} else if described[u] != "" || strings.HasPrefix(name, "en/") || strings.Contains(name, "/en/") {
+			pages[i] = page
+		}
 	}
 	ranked := map[string]bool{}
 	for _, p := range rank(pages, query) {
@@ -131,6 +143,9 @@ func pageName(u string) string {
 	name := path.Base(u)
 	return strings.TrimSuffix(name, path.Ext(name))
 }
+
+// language matches the part of an address that names one, such as /en/ or /zh-CN/.
+var language = regexp.MustCompile(`/[a-z]{2}([-_][A-Za-z]{2,4})?/`)
 
 var indexEntry = regexp.MustCompile(`(?m)^\s*[-*] \[([^\]]+)\]\(([^)\s]+)\)(.*)$`)
 
@@ -195,6 +210,7 @@ func (e *engine) follow(ctx context.Context, start string, limit int) ([]*docume
 		var crawl struct {
 			Status string
 			Data   []*document
+			Errors []struct{ URL, Error string }
 		}
 		if err := e.call(ctx, http.MethodGet, job, nil, &crawl); err != nil {
 			return nil, err
@@ -204,6 +220,9 @@ func (e *engine) follow(ctx context.Context, start string, limit int) ([]*docume
 				if lostBrowser(doc.Warning) {
 					e.restart(generation, "it lost its browser") // for the next call
 				}
+			}
+			if len(crawl.Data) == 0 && len(crawl.Errors) > 0 {
+				return nil, errors.New(crawl.Errors[0].Error)
 			}
 			return crawl.Data, nil
 		}

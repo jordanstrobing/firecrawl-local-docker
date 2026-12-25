@@ -64,6 +64,14 @@ func TestSearchUnderstandsMoreThanExactText(t *testing.T) {
 	}
 }
 
+func TestSearchShowsRepeatedTextOnce(t *testing.T) {
+	text := "The limit is 100 requests for each batch, or 256 MB.\n"
+	found := search([]string{text, "Beta. " + text}, "batch limit", func(page int) string { return fmt.Sprint("page ", page) })
+	if strings.Count(found, "256 MB") != 1 {
+		t.Errorf("got %q", found)
+	}
+}
+
 func TestComposeFilesWrittenForOlderImagesStillWork(t *testing.T) {
 	listen, engine, err := splitArgs([]string{"--host", "0.0.0.0", "--allowed-host", "myserver", "--port=4000"})
 	want := []string{"serve", "--host", "127.0.0.1", "--port", "3003", "--allowed-host", "myserver"}
@@ -219,6 +227,23 @@ func TestMissingPagesSuggestRealOnes(t *testing.T) {
 	answer, isError := read(t, session, map[string]any{"url": "https://a.test/docs/configure-permissions"})
 	if !isError || !strings.Contains(answer, "https://a.test/docs/permissions") || strings.Contains(answer, "/about") {
 		t.Errorf("got %q", answer)
+	}
+}
+
+func TestSiteSearchReadsPagesInOneLanguage(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/map" {
+			fmt.Fprint(w, `{"links":[{"url":"https://a.test/de/setup"},{"url":"https://a.test/en/setup"},{"url":"https://a.test/zh-CN/setup"},{"url":"https://a.test/en/use"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":{"metadata":{"statusCode":404}}}`)
+	}))
+	defer site.Close()
+	address, _ := url.Parse(site.URL)
+	caller := &engine{supervisor: &supervisor{url: address}}
+	likely, known := caller.likelyPages(t.Context(), "https://a.test/", "setup")
+	if known != 2 || !slices.Equal(likely, []string{"https://a.test/en/setup", "https://a.test/en/use"}) {
+		t.Errorf("chose %v of %d", likely, known)
 	}
 }
 

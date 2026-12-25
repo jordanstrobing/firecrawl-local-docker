@@ -120,11 +120,19 @@ func add[In any](server *mcp.Server, t *tools, name, description string, run fun
 	})
 }
 
+// address completes a URL given without https://.
+func address(u string) string {
+	if u = strings.TrimSpace(u); !strings.Contains(u, "://") {
+		return "https://" + u
+	}
+	return u
+}
+
 func text(s string) []mcp.Content { return []mcp.Content{&mcp.TextContent{Text: s}} }
 
 func (in readInput) options() map[string]any {
 	options := map[string]any{
-		"url":             in.URL,
+		"url":             address(in.URL),
 		"formats":         []string{"markdown"},
 		"onlyMainContent": !in.Everything,
 		// Button labels end up inside the text, such as "Copy" glued to the
@@ -156,7 +164,7 @@ func (t *tools) readPage(ctx context.Context, e *engine, in readInput) ([]mcp.Co
 		t.pages.put(key, doc)
 	}
 	if status := doc.Metadata.StatusCode; status == http.StatusNotFound || status == http.StatusGone {
-		if closest := e.similar(ctx, in.URL); len(closest) > 0 {
+		if closest := e.similar(ctx, address(in.URL)); len(closest) > 0 {
 			return nil, fmt.Errorf("%s\nPages on this site with a similar address:\n%s", describe(doc, doc.problem()), strings.Join(closest, "\n"))
 		}
 	}
@@ -248,6 +256,7 @@ func (t *tools) readPages(ctx context.Context, e *engine, in readManyInput) ([]m
 }
 
 func (t *tools) mapSite(ctx context.Context, e *engine, in mapInput) ([]mcp.Content, error) {
+	in.URL = address(in.URL)
 	urls, err := e.links(ctx, in.URL, in.Search)
 	if err != nil {
 		return nil, err
@@ -256,7 +265,7 @@ func (t *tools) mapSite(ctx context.Context, e *engine, in mapInput) ([]mcp.Cont
 }
 
 func (t *tools) screenshot(ctx context.Context, e *engine, in screenshotInput) ([]mcp.Content, error) {
-	doc, err := e.scrape(ctx, map[string]any{"url": in.URL, "formats": []string{"screenshot"}})
+	doc, err := e.scrape(ctx, map[string]any{"url": address(in.URL), "formats": []string{"screenshot"}})
 	if err != nil {
 		return nil, err
 	}

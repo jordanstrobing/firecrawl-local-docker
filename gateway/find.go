@@ -13,6 +13,7 @@ import (
 const (
 	passageChars = 400   // about how much text is ranked as one piece
 	foundChars   = 4_000 // about what one search returns
+	maxDistinct  = 50    // passages checked for repeats
 	maxLeads     = 10    // places it only names after that
 )
 
@@ -186,6 +187,36 @@ func rank(all []passage, query string) []passage {
 	return found
 }
 
+// withoutRepeats drops passages that say almost the same as a better one, such
+// as the documentation of the next version of an API. It only looks at the ones
+// that could be shown.
+func withoutRepeats(found []passage) []passage {
+	var kept []passage
+	var said []map[string]bool
+	for i, p := range found {
+		if len(kept) == maxDistinct {
+			return append(kept, found[i:]...)
+		}
+		set := map[string]bool{}
+		for _, word := range words(p.text) {
+			set[word] = true
+		}
+		repeats := slices.ContainsFunc(said, func(other map[string]bool) bool {
+			both := 0
+			for word := range set {
+				if other[word] {
+					both++
+				}
+			}
+			return both*10 >= 8*(len(set)+len(other)-both) // 80% of their words in common
+		})
+		if !repeats {
+			kept, said = append(kept, p), append(said, set)
+		}
+	}
+	return kept
+}
+
 // search finds the passages in pages that fit query, and formats the best of
 // them under the page they're from. name gives the line to put above a page. It
 // returns nothing if there are none.
@@ -194,7 +225,7 @@ func search(pages []string, query string, name func(page int) string) string {
 	for i, page := range pages {
 		all = append(all, passages(i, page)...)
 	}
-	found := rank(all, query)
+	found := withoutRepeats(rank(all, query))
 	shown := len(found)
 	for i, size := 0, 0; i < len(found); i++ {
 		if size += len(found[i].text) + len(found[i].section) + 10; size > foundChars && i > 0 {

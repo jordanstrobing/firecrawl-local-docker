@@ -83,6 +83,9 @@ LABEL org.opencontainers.image.title="Firecrawl Local (unofficial image)" \
 
 # Firecrawl Local doesn't look for the headless shell by name.
 ENV FIRECRAWL_CHROME_PATH=/usr/local/bin/chromium
+# Scroll rendered pages, for content that only loads on the way down. Costs
+# about half a second on tall ones.
+ENV FIRECRAWL_LOCAL_SCROLL=1
 USER 10001:10001
 WORKDIR /home/firecrawl
 EXPOSE 3002

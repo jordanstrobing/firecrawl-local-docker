@@ -9,7 +9,12 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
 	"strings"
+	"time"
 )
 
 // engine calls Firecrawl Local's API with the token of the agent that called
@@ -109,7 +114,22 @@ func (e *engine) scrape(ctx context.Context, options map[string]any) (*document,
 			doc = second
 		}
 	}
+	if err == nil && options["waitFor"] == nil && stillLoading(doc.Markdown) {
+		slower := maps.Clone(options)
+		slower["waitFor"] = 3000
+		if second, err := e.scrapeOnce(ctx, slower); err == nil && len(second.Markdown) > len(doc.Markdown) {
+			doc = second
+		}
+	}
 	return doc, err
+}
+
+var loading = regexp.MustCompile(`(?i)\b(loading|please wait)\b`)
+
+// stillLoading reports whether a page seems to have been read before its
+// content arrived: it's short, and says that it's loading.
+func stillLoading(markdown string) bool {
+	return len(markdown) < 200 && loading.MatchString(markdown)
 }
 
 func (e *engine) scrapeOnce(ctx context.Context, options map[string]any) (*document, error) {
@@ -124,4 +144,45 @@ type job struct {
 	Status string
 	Data   []document
 	Errors []struct{ URL, Error string }
+}
+
+// links lists a site's URLs.
+func (e *engine) links(ctx context.Context, start, search string) ([]string, error) {
+	var answer struct{ Links []struct{ URL string } }
+	if err := e.call(ctx, http.MethodPost, "v2/map", map[string]any{"url": start, "search": search}, &answer); err != nil {
+		return nil, err
+	}
+	urls := make([]string, len(answer.Links))
+	for i, link := range answer.Links {
+		urls[i] = link.URL
+	}
+	return urls, nil
+}
+
+// similar finds pages of the site with an address like that of a missing page.
+// Agents often guess addresses, and the right one is usually close.
+func (e *engine) similar(ctx context.Context, missing string) []string {
+	u, err := url.Parse(missing)
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	urls, err := e.links(ctx, u.ResolveReference(&url.URL{Path: "/"}).String(), "")
+	if err != nil {
+		return nil
+	}
+	name := words(path.Base(u.Path))
+	var candidates []passage
+	for _, link := range urls {
+		if link != missing && slices.ContainsFunc(words(link), func(w string) bool { return slices.Contains(name, w) }) {
+			candidates = append(candidates, passage{text: link})
+		}
+	}
+	found := rank(candidates, u.Path)
+	var closest []string
+	for _, p := range found[:min(5, len(found))] {
+		closest = append(closest, p.text)
+	}
+	return closest
 }

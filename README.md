@@ -7,7 +7,7 @@ Lets AI agents like Claude Code and Codex read the web through your own hardware
 [Firecrawl Local](https://docs.firecrawl.dev/quickstarts/firecrawl-local) is Firecrawl's open-source scraper: it turns web pages, PDFs and Office documents into clean markdown. This project puts it in a locked-down Docker image for `amd64` and `arm64`, with a headless Chromium for JavaScript pages and an [MCP](https://modelcontextprotocol.io) server that agents connect to directly. Thanks to the Firecrawl team for open-sourcing it.
 
 - **Private.** Pages go from the website to your server to your agent. No account, no credits, no rate limit.
-- **Small answers.** Agents search a long page or a whole site and get the lines they need, not all of the text.
+- **Small answers.** Agents ask a long page or a whole site a question and get the passages about it, not all of the text.
 - **One command to connect.** Nothing to install where your agents run.
 - **Recovers by itself.** If Chromium or Firecrawl Local gets stuck, it's restarted.
 
@@ -43,21 +43,21 @@ Run the command it prints on the device where your agents are. Without Tailscale
 
 | Tool | |
 | --- | --- |
-| `read_page` | Read a page, PDF or Office document. Long ones come in parts, with an outline of the rest. With `find`, returns only the lines that match. |
+| `read_page` | Read a page, PDF or Office document. Long ones come in parts, with an outline of the rest. With `find`, returns only the passages about a question, some keywords or exact text. A missing page comes back with the closest real addresses. |
 | `read_pages` | Read up to 10 pages at once. |
 | `map_site` | List a site's URLs to find the right page. |
-| `crawl_site` | Follow links and list the pages, or search all their text with `find`. |
+| `crawl_site` | Follow links and list the pages, or search all of them with `find`. |
 | `screenshot` | See how a page looks. |
-| `search_web` | Search the web. Only there if you turn on `FIRECRAWL_CLOUD`; agents usually have their own search. |
+| `search_web` | Search the web, or Firecrawl's indexes of code, research, US law and PDFs. Only there if you turn on `FIRECRAWL_CLOUD`; agents usually have their own search. |
 
 Compared with the official `firecrawl-mcp` 3.47.0 on the same server, in characters the agent has to take in:
 
 | | `firecrawl-mcp` | This server |
 | --- | ---: | ---: |
-| Tool definitions | 177,836 | 3,805 |
-| Find a setting in a long page | 206,626 | 1,069 |
+| Tool definitions | 177,836 | 3,892 |
+| Find a setting in a long page, with the text around it | 206,626 | 4,957 |
 | Find the pages about a topic | 3,523 | 238 |
-| Find a term across 3 pages | 332,717 | 809 |
+| Find a term across 3 pages | 332,717 | 4,587 |
 
 Measured in December 2026 on Claude Code's documentation. Some agents, Claude Code included, load tool definitions only when they need them, so they save less on the first row.
 
@@ -72,8 +72,8 @@ Set these in the server's `.env`, then run `./setup.sh` again.
 | `FIRECRAWL_LOCAL_TOKEN` | made by `setup.sh` | The password every request must send. |
 | `FIRECRAWL_HOSTNAME` | `localhost` | The name other devices use for the server; `./setup.sh NAME` sets it. Requests to any other name are refused, except `localhost` and `127.0.0.1`. |
 | `FIRECRAWL_BIND_ADDRESS` | `127.0.0.1` | The address to listen on, if you don't use `tailscale serve`. Traffic to it, including the token, isn't encrypted, so use it only on a network you trust. It must exist when Docker starts. |
-| `FIRECRAWL_CLOUD` | `off` | `search` sends web searches to Firecrawl Cloud. `auto` sends every request the server can't handle itself, including pages that block it. |
-| `FIRECRAWL_API_KEY` | | Your Firecrawl key, for those cloud features. |
+| `FIRECRAWL_CLOUD` | `off` | `search` sends web searches to Firecrawl Cloud, [free up to a daily limit](https://www.firecrawl.dev/changelog/firecrawl-local-free-search). `auto` sends every request the server can't handle itself, including pages that block it. |
+| `FIRECRAWL_API_KEY` | | Your Firecrawl key, for higher limits on those cloud features. |
 
 For [other Firecrawl Local settings](https://docs.firecrawl.dev/quickstarts/firecrawl-local#configuration), create `compose.override.yaml` next to `compose.yaml`. Compose merges it in automatically:
 
@@ -81,7 +81,7 @@ For [other Firecrawl Local settings](https://docs.firecrawl.dev/quickstarts/fire
 services:
   firecrawl-local:
     environment:
-      FIRECRAWL_LOCAL_SCROLL: "1"
+      FIRECRAWL_LOCAL_USER_AGENT: "my-reader/1.0"
 ```
 
 ## Updating

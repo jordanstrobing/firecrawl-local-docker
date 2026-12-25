@@ -11,7 +11,6 @@ import (
 const (
 	pageChars   = 20_000 // what one read returns: about 5,000 tokens
 	maxHeadings = 40
-	maxMatches  = 20
 	maxURLs     = 200
 )
 
@@ -86,33 +85,6 @@ func outline(found []line) string {
 		result += fmt.Sprintf("(and %d subheadings)\n", left)
 	}
 	return result
-}
-
-// matches finds the lines that contain query, ignoring case, with the text
-// around it. Offsets point at the start of the line, or near the match in a
-// long one, so that reading from there shows it.
-func matches(text, query string) []line {
-	query = strings.ToLower(query)
-	var found []line
-	at := 0
-	for raw := range strings.Lines(text) {
-		start := at
-		at += len(raw)
-		lower := strings.ToLower(raw)
-		i := strings.Index(lower, query)
-		if i < 0 {
-			continue
-		}
-		if len(lower) != len(raw) { // lowercasing changed lengths, so i is approximate
-			i = min(i, len(raw))
-		}
-		from := 0
-		if i > 150 {
-			from = runeStart(raw, i-150)
-		}
-		found = append(found, line{start + from, shorten(strings.TrimSpace(raw[from:]), 300)})
-	}
-	return found
 }
 
 func shorten(text string, size int) string {

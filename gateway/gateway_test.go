@@ -39,9 +39,28 @@ func TestOffsetsPointAtWhatTheyDescribe(t *testing.T) {
 	if len(got) != 1 || !strings.HasPrefix(page[got[0].offset:], "## Two") {
 		t.Errorf("headings after the first = %v, want only Two", got)
 	}
-	found := matches(page, "NEEDLE")
-	if len(found) != 1 || !strings.Contains(found[0].text, "needle here") || !strings.HasSuffix(page, page[found[0].offset:]) || found[0].offset == 0 {
-		t.Errorf("matches = %v", found)
+	for _, p := range passages(0, page) {
+		if !strings.HasPrefix(strings.TrimSpace(page[p.offset:]), p.text) {
+			t.Errorf("offset %d isn't where %q starts", p.offset, p.text)
+		}
+	}
+}
+
+func TestSearchUnderstandsMoreThanExactText(t *testing.T) {
+	filler := strings.Repeat("Some other text about servers.\n\n", 200)
+	page := "# Guide\n" + filler + "## Deleting\nSet `maxRetries` to try again if a [folder](https://a.test/folders) is busy.\n\n" + filler
+	name := func(int) string { return "https://a.test/" }
+	for _, query := range []string{"MAXRETRIES", "how do I retry deleting folders", "if a folder is busy", "a.test/folders"} {
+		found := search([]string{filler, page}, query, name)
+		if best, _, _ := strings.Cut(found, "Weaker matches"); !strings.Contains(best, "Guide > Deleting\nSet `maxRetries`") {
+			t.Errorf("%s: got %q", query, found)
+		}
+	}
+	if found := search([]string{page}, "zebra", name); found != "" {
+		t.Errorf("found zebra in %q", found)
+	}
+	if found := search([]string{"網頁抓取工具\n\n完全不同"}, "抓取", name); !strings.Contains(found, "網頁抓取工具") {
+		t.Errorf("Chinese: got %q", found)
 	}
 }
 
@@ -65,6 +84,9 @@ func fakeEngine(t *testing.T, scrape func(options map[string]any) string) *httpt
 			var options map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&options)
 			fmt.Fprintf(w, `{"success":true,"data":%s}`, scrape(options))
+		}
+		if r.URL.Path == "/v2/map" {
+			fmt.Fprint(w, `{"links":[{"url":"https://a.test/about"},{"url":"https://a.test/docs/permissions"}]}`)
 		}
 	}))
 	t.Cleanup(engine.Close)
@@ -184,5 +206,33 @@ func TestMapKeepsToTheSection(t *testing.T) {
 		if got := listURLs(start, urls); got != want {
 			t.Errorf("%s: got %q", start, got)
 		}
+	}
+}
+
+func TestMissingPagesSuggestRealOnes(t *testing.T) {
+	session, err := connect(t, fakeEngine(t, func(map[string]any) string {
+		return `{"markdown":"Not here","metadata":{"statusCode":404}}`
+	}), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, isError := read(t, session, map[string]any{"url": "https://a.test/docs/configure-permissions"})
+	if !isError || !strings.Contains(answer, "https://a.test/docs/permissions") || strings.Contains(answer, "/about") {
+		t.Errorf("got %q", answer)
+	}
+}
+
+func TestPagesStillLoadingGetMoreTime(t *testing.T) {
+	session, err := connect(t, fakeEngine(t, func(options map[string]any) string {
+		if options["waitFor"] == nil {
+			return `{"markdown":"Loading content...","metadata":{"statusCode":200}}`
+		}
+		return `{"markdown":"The content that took a while","metadata":{"statusCode":200}}`
+	}), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, _ := read(t, session, map[string]any{"url": "https://a.test/"}); !strings.Contains(answer, "took a while") {
+		t.Errorf("got %q", answer)
 	}
 }

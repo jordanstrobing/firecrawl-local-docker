@@ -95,13 +95,13 @@ expect pdf-marker-4b2d read_page "{\"url\":\"$site/document.pdf\"}"
 expect js-marker-c91e read_page "{\"url\":\"$site/js.html\"}"
 expect js-marker-c91e read_pages "{\"urls\":[\"$site/static.html\",\"$site/js.html\"]}"
 expect /js.html map_site "{\"url\":\"$site/static.html\"}"
-expect js-marker-c91e crawl_site "{\"url\":\"$site/\",\"find\":\"JS-MARKER\"}"
+expect js-marker-c91e search_site "{\"url\":\"$site/\",\"find\":\"JS-MARKER\"}"
 expect 'image image/png iVBORw0KGgo' screenshot "{\"url\":\"$site/js.html\"}"
 if answer=$(call read_page "{\"url\":\"$site/missing.html\"}") || [[ "$answer" != *'HTTP 404'* ]]; then
   printf 'A missing page was reported as readable:\n%s\n' "$answer" >&2
   exit 1
 fi
-printf 'Passed the MCP tools: HTML, PDF, JavaScript, map, crawl, screenshot and a missing page\n'
+printf 'Passed the MCP tools: HTML, PDF, JavaScript, map, site search, screenshot and a missing page\n'
 
 # https://github.com/firecrawl/firecrawl/issues/6389
 # shellcheck disable=SC2016 # expands in the container

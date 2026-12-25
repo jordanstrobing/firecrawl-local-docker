@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -22,8 +21,8 @@ import (
 // Agents give up on a call after about a minute (Codex's default), so every
 // tool answers before that, with what it has.
 const (
-	callTime  = 50 * time.Second
-	crawlTime = 40 * time.Second
+	callTime = 50 * time.Second
+	siteTime = 40 * time.Second // to read the pages of a site
 )
 
 var errTooSlow = fmt.Errorf("the page didn't load within %d seconds", int(callTime.Seconds()))
@@ -39,9 +38,9 @@ const (
 
 	readManyDescription = `Read up to 10 pages at once, for example to compare them. Returns the start of each: the more pages, the less of each. Continue one with read_page and its offset.`
 
-	mapDescription = `List a site's URLs, from its sitemaps and the links on the given page, to find the right page to read. Lists only the section the URL is in if there are matches there; pass the home page for the whole site. If it finds little, the site has no sitemap: use crawl_site.`
+	mapDescription = `List a site's URLs, from its sitemaps and the links on the given page, to find the right page to read. Lists only the section the URL is in if there are matches there; pass the home page for the whole site. If it finds little, the site has no sitemap: use search_site.`
 
-	crawlDescription = `Follow links from a URL and list the pages found below it, or, with find, return the passages about it from all of them. Slower than map_site. Use it to search a section of a site, or when map_site finds little.`
+	siteDescription = `Look for something on a whole site, or the section of it below a URL, when you don't know which page it's on. Picks the pages most likely to have it, reads them, and returns the passages about it.`
 
 	screenshotDescription = `See how a page looks, as an image. Use it for layout, charts, or to check what is actually visible. Shows 1,600 pixels of the page's height at a time; pass top to see further down.`
 
@@ -50,7 +49,7 @@ const (
 
 type readInput struct {
 	URL        string   `json:"url"`
-	Find       string   `json:"find,omitempty" jsonschema:"what to look for: exact text, keywords or a question. Works best in words the page would use"`
+	Find       string   `json:"find,omitempty" jsonschema:"exact text, or what to look for followed by other words the page might use for it, such as: undo changes: revert, restore, rollback"`
 	Offset     int      `json:"offset,omitempty" jsonschema:"where to continue from, as given by an earlier read"`
 	Render     bool     `json:"render,omitempty" jsonschema:"load the page in a browser and wait 3 seconds. Pages that need JavaScript are detected without this; set it if content is missing"`
 	Selectors  []string `json:"selectors,omitempty" jsonschema:"CSS selectors to keep, instead of the main content found automatically"`
@@ -66,12 +65,10 @@ type mapInput struct {
 	Search string `json:"search,omitempty" jsonschema:"only URLs that contain this text"`
 }
 
-type crawlInput struct {
-	URL     string   `json:"url"`
-	Find    string   `json:"find,omitempty" jsonschema:"what to look for: exact text, keywords or a question"`
-	Limit   int      `json:"limit,omitempty" jsonschema:"pages to read, 10 by default and at most 50"`
-	Include []string `json:"include,omitempty" jsonschema:"regular expressions; only follow URLs whose path matches one"`
-	Exclude []string `json:"exclude,omitempty" jsonschema:"regular expressions; skip URLs whose path matches one"`
+type siteInput struct {
+	URL   string `json:"url"`
+	Find  string `json:"find" jsonschema:"what to look for, followed by other words the page might use for it, such as: undo changes: revert, restore, rollback"`
+	Limit int    `json:"limit,omitempty" jsonschema:"pages to read, 20 by default and at most 50"`
 }
 
 type screenshotInput struct {
@@ -90,7 +87,7 @@ func mcpHandler(engine *supervisor, search bool) http.Handler {
 	add(server, t, "read_page", readDescription, t.readPage)
 	add(server, t, "read_pages", readManyDescription, t.readPages)
 	add(server, t, "map_site", mapDescription, t.mapSite)
-	add(server, t, "crawl_site", crawlDescription, t.crawlSite)
+	add(server, t, "search_site", siteDescription, t.searchSite)
 	add(server, t, "screenshot", screenshotDescription, t.screenshot)
 	if search {
 		add(server, t, "search_web", searchDescription, t.search)
@@ -258,80 +255,6 @@ func (t *tools) mapSite(ctx context.Context, e *engine, in mapInput) ([]mcp.Cont
 	return text(listURLs(in.URL, urls)), nil
 }
 
-func (t *tools) crawlSite(ctx context.Context, e *engine, in crawlInput) ([]mcp.Content, error) {
-	generation := e.current()
-	limit := 10
-	if in.Limit > 0 {
-		limit = min(in.Limit, 50)
-	}
-	scrape := readInput{}.options()
-	delete(scrape, "url")
-	var started struct{ ID string }
-	if err := e.call(ctx, http.MethodPost, "v2/crawl", map[string]any{
-		"url": in.URL, "limit": limit, "maxConcurrency": 4, "scrapeOptions": scrape,
-		"includePaths": orEmpty(in.Include), "excludePaths": orEmpty(in.Exclude),
-	}, &started); err != nil {
-		return nil, err
-	}
-	path := "v2/crawl/" + started.ID
-	defer func() { // stops it if it's still running
-		_ = e.call(context.WithoutCancel(ctx), http.MethodDelete, path, nil, nil)
-	}()
-
-	var crawl job
-	deadline := time.Now().Add(crawlTime)
-	for {
-		var now job
-		if err := e.call(ctx, http.MethodGet, path, nil, &now); err != nil {
-			return nil, err
-		}
-		crawl = now
-		if crawl.Status != "scraping" || time.Now().After(deadline) {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
-
-	var b strings.Builder
-	switch {
-	case crawl.Status == "scraping":
-		fmt.Fprintf(&b, "Stopped after %d seconds, having read %d pages.\n", int(crawlTime.Seconds()), len(crawl.Data))
-	case len(crawl.Data) == 0:
-		fmt.Fprint(&b, "The crawl read no pages.\n")
-	default:
-		fmt.Fprintf(&b, "Pages read: %d\n", len(crawl.Data))
-	}
-	pages := make([]string, len(crawl.Data)) // to search
-	for i := range crawl.Data {
-		doc := &crawl.Data[i]
-		if lostBrowser(doc.Warning) {
-			e.restart(generation, "it lost its browser") // for the next call
-		}
-		if in.Find == "" || doc.problem() != "" {
-			fmt.Fprintf(&b, "\n%s\n%s, %d characters\n", describe(doc, doc.problem()), doc.Metadata.Title, len(doc.Markdown))
-			continue
-		}
-		pages[i] = doc.Markdown
-	}
-	if in.Find != "" {
-		found := search(pages, in.Find, func(page int) string { return describe(&crawl.Data[page], "") })
-		fmt.Fprintf(&b, "\n%s\n", cmp.Or(found, "Nothing on these pages matches."))
-	}
-	for _, failed := range crawl.Errors {
-		fmt.Fprintf(&b, "\nFailed: %s %s\n", failed.URL, failed.Error)
-	}
-	if len(crawl.Data) == 0 {
-		return nil, errors.New(b.String())
-	}
-	return text(b.String()), nil
-}
-
-func orEmpty(list []string) []string { return append([]string{}, list...) }
-
 func (t *tools) screenshot(ctx context.Context, e *engine, in screenshotInput) ([]mcp.Content, error) {
 	doc, err := e.scrape(ctx, map[string]any{"url": in.URL, "formats": []string{"screenshot"}})
 	if err != nil {
@@ -408,7 +331,7 @@ type cached struct {
 
 const (
 	cacheTime = 15 * time.Minute
-	cacheSize = 50
+	cacheSize = 200
 )
 
 func newCache() *cache { return &cache{entries: map[string]cached{}} }

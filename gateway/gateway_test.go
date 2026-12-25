@@ -222,6 +222,30 @@ func TestMissingPagesSuggestRealOnes(t *testing.T) {
 	}
 }
 
+func TestSiteSearchReadsTheLikeliestPage(t *testing.T) {
+	var asked []any
+	session, err := connect(t, fakeEngine(t, func(options map[string]any) string {
+		if address := options["url"].(string); !strings.HasSuffix(address, "llms.txt") {
+			asked = append(asked, address)
+			return `{"markdown":"Permissions can be denied.","metadata":{"statusCode":200,"sourceURL":"` + address + `"}}`
+		}
+		return `{"markdown":"- [Access](https://a.test/docs/permissions.md): Who may do what","metadata":{"statusCode":200}}`
+	}), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "search_site", Arguments: map[string]any{
+		"url": "https://a.test/", "find": "who has access: denied", "limit": 1,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := result.Content[0].(*mcp.TextContent).Text
+	if !slices.Equal(asked, []any{"https://a.test/docs/permissions"}) || !strings.Contains(answer, "can be denied") {
+		t.Errorf("read %v, got %q", asked, answer)
+	}
+}
+
 func TestPagesStillLoadingGetMoreTime(t *testing.T) {
 	session, err := connect(t, fakeEngine(t, func(options map[string]any) string {
 		if options["waitFor"] == nil {

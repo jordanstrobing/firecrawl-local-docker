@@ -140,12 +140,6 @@ func (e *engine) scrapeOnce(ctx context.Context, options map[string]any) (*docum
 	return &answer.Data, nil
 }
 
-type job struct {
-	Status string
-	Data   []document
-	Errors []struct{ URL, Error string }
-}
-
 // links lists a site's URLs.
 func (e *engine) links(ctx context.Context, start, search string) ([]string, error) {
 	var answer struct{ Links []struct{ URL string } }

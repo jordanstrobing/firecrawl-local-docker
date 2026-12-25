@@ -46,7 +46,7 @@ Run the command it prints on the device where your agents are. Without Tailscale
 | `read_page` | Read a page, PDF or Office document. Long ones come in parts, with an outline of the rest. With `find`, returns only the passages about a question, some keywords or exact text. A missing page comes back with the closest real addresses. |
 | `read_pages` | Read up to 10 pages at once. |
 | `map_site` | List a site's URLs to find the right page. |
-| `crawl_site` | Follow links and list the pages, or search all of them with `find`. |
+| `search_site` | Look for something on a whole site. Picks the likeliest pages from its sitemap and `llms.txt`, reads them, and returns the passages about it. |
 | `screenshot` | See how a page looks. |
 | `search_web` | Search the web, or Firecrawl's indexes of code, research, US law and PDFs. Only there if you turn on `FIRECRAWL_CLOUD`; agents usually have their own search. |
 
@@ -54,12 +54,12 @@ Compared with the official `firecrawl-mcp` 3.47.0 on the same server, in charact
 
 | | `firecrawl-mcp` | This server |
 | --- | ---: | ---: |
-| Tool definitions | 177,836 | 3,892 |
+| Tool definitions | 177,836 | 3,719 |
 | Find a setting in a long page, with the text around it | 206,626 | 4,957 |
 | Find the pages about a topic | 3,523 | 238 |
-| Find a term across 3 pages | 332,717 | 4,587 |
+| Find a setting without knowing the page | 210,149 | 4,621 |
 
-Measured in December 2026 on Claude Code's documentation. Some agents, Claude Code included, load tool definitions only when they need them, so they save less on the first row.
+Measured in December 2026 on Claude Code's documentation. The last row counts `firecrawl-mcp`'s two calls, to list the pages and read the right one, against one here. Some agents, Claude Code included, load tool definitions only when they need them, so they save less on the first row.
 
 Firecrawl's [REST API](https://docs.firecrawl.dev/api-reference/v2-introduction) is on the same port, so its SDKs work too, for example `Firecrawl(api_url="http://127.0.0.1:3002", api_key="<token>")` in Python. AI extraction (`json`, `summary`) and browser actions only exist in Firecrawl Cloud.
 

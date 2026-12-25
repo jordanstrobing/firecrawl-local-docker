@@ -19,6 +19,20 @@ RUN doc=/out/share/doc/firecrawl-local; \
     done; \
     sort -o "$doc/third-party/CRATES.tsv" "$doc/third-party/CRATES.tsv"
 
+FROM golang:1-trixie AS gateway
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+WORKDIR /src
+COPY gateway/go.mod gateway/go.sum ./
+RUN go mod download
+COPY gateway/ ./
+RUN go vet ./... && go test ./...
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/bin/gateway .; \
+    doc=/out/share/doc/gateway; \
+    mkdir -p "$doc"; \
+    cp "$(go env GOROOT)/LICENSE" "$doc/LICENSE.go"; \
+    go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' . | sort -u \
+      | while read -r module dir; do mkdir -p "$doc/$module"; cp "$dir"/LICENSE* "$doc/$module/"; done
+
 FROM debian:trixie-slim AS runtime
 ARG FIRECRAWL_LOCAL_VERSION
 ARG CHROMIUM_VERSION
@@ -52,6 +66,8 @@ RUN printf 'path-exclude=%s\n' '/usr/lib/*/libLLVM*' '/usr/lib/*/libgallium*' '/
 COPY --from=build /out/bin/firecrawl-local /usr/local/bin/firecrawl-local
 COPY --from=build /out/share/doc/firecrawl-local/ /usr/share/doc/firecrawl-local/
 COPY licenses/AGPL-3.0.txt /usr/share/doc/firecrawl-local/LICENSE
+COPY --from=gateway /out/bin/gateway /usr/local/bin/gateway
+COPY --from=gateway /out/share/doc/gateway/ /usr/share/doc/gateway/
 # Web pages run in Chromium, so start it without the server's token and API key.
 COPY --chmod=755 <<'EOF' /usr/local/bin/chromium
 #!/bin/sh
@@ -72,7 +88,7 @@ WORKDIR /home/firecrawl
 EXPOSE 3002
 # /health needs the token like every other route. printf is a bash builtin, so
 # the token never shows in the process list.
-HEALTHCHECK --timeout=5s --start-period=15s \
+HEALTHCHECK --timeout=5s --start-period=15s --start-interval=1s \
   CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3002 && printf 'GET /health HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nAuthorization: Bearer %s\\r\\nConnection: close\\r\\n\\r\\n' \"$FIRECRAWL_LOCAL_TOKEN\" >&3 && IFS= read -r -t 4 status <&3 && [[ $status == 'HTTP/1.'?' 200'* ]]"]
-ENTRYPOINT ["/usr/bin/tini", "--", "firecrawl-local"]
+ENTRYPOINT ["/usr/bin/tini", "--", "gateway"]
 CMD ["serve", "--host", "0.0.0.0"]

@@ -23,9 +23,11 @@ trap cleanup EXIT
 "${compose[@]}" exec -T firecrawl-local sh -ec '
   grep -q "^NoNewPrivs:[[:space:]]*1$" /proc/self/status
   grep -q "^CapBnd:[[:space:]]*0000000000000000$" /proc/self/status
-  test -x /usr/sbin/chroot
-  if /usr/sbin/chroot / /bin/true 2>/dev/null; then
-    echo "The service can chroot outside the browser namespace" >&2
+  # The seccomp profile gives Chromium a user namespace, but nothing a way to
+  # mount or to chroot outside one.
+  unshare --user true
+  if unshare --user --mount true 2>/dev/null || /usr/sbin/chroot / /bin/true 2>/dev/null; then
+    echo "The container can create a mount namespace, or chroot" >&2
     exit 1
   fi
 '
@@ -67,38 +69,44 @@ printf 'Passed authentication, Host allowlist, container health, cloud-off mode 
 
 request v2/scrape -d "{\"url\":\"$site/static.html\",\"formats\":[\"markdown\"]}" \
   | jq -e '.success and (.data.markdown | contains("static-marker-7f3a"))' >/dev/null
-request v2/scrape -d "{\"url\":\"$site/document.pdf\",\"formats\":[\"markdown\"]}" \
-  | jq -e '.success and (.data.markdown | contains("pdf-marker-4b2d"))' >/dev/null
-# Markdown only, so the server has to notice on its own that the page needs Chromium.
-request v2/scrape -d "{\"url\":\"$site/js.html\",\"formats\":[\"markdown\"]}" \
-  | jq -e '.success and (.data.markdown | contains("js-marker-c91e"))' >/dev/null
-request v2/map -d "{\"url\":\"$site/static.html\",\"sitemap\":\"skip\"}" \
-  | jq -e '.success and any(.links[]; .url | endswith("/js.html"))' >/dev/null
-printf 'Passed static HTML, PDF, JavaScript and map\n'
+printf 'Passed the Firecrawl API\n'
 
-job=$(request v2/crawl -d "{\"url\":\"$site/static.html\",\"limit\":2,\"maxDiscoveryDepth\":1,\"crawlEntireDomain\":true,\"sitemap\":\"skip\"}" \
-  | jq -er 'select(.success).id')
-for ((attempt = 0; attempt < 30; attempt++)); do
-  result=$(request "v2/crawl/$job")
-  status=$(jq -er '.status' <<<"$result")
-  if [[ "$status" != scraping ]]; then break; fi
-  sleep 1
-done
-if [[ "$status" != completed ]]; then
-  printf 'Crawl %s ended with status %s\n' "$job" "$status" >&2
+# call TOOL ARGUMENTS: the text an agent gets from a tool. Fails if it's an error.
+call() {
+  local response
+  response=$(request mcp -H 'Accept: application/json, text/event-stream' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}")
+  jq -r '.result.content[] | .text // "image \(.mimeType) \(.data[:11])"' <<<"$response"
+  jq -e '.result.isError != true' <<<"$response" >/dev/null
+}
+# expect TEXT TOOL ARGUMENTS
+expect() {
+  local answer
+  if ! answer=$(call "$2" "$3") || [[ "$answer" != *"$1"* ]]; then
+    printf 'Expected "%s" from %s %s, got:\n%s\n' "$1" "$2" "$3" "$answer" >&2
+    return 1
+  fi
+}
+
+expect_status 401 -X POST "$api/mcp"
+expect static-marker-7f3a read_page "{\"url\":\"$site/static.html\"}"
+expect pdf-marker-4b2d read_page "{\"url\":\"$site/document.pdf\"}"
+# The server has to notice on its own that this page needs Chromium.
+expect js-marker-c91e read_page "{\"url\":\"$site/js.html\"}"
+expect js-marker-c91e read_pages "{\"urls\":[\"$site/static.html\",\"$site/js.html\"]}"
+expect /js.html map_site "{\"url\":\"$site/static.html\"}"
+expect js-marker-c91e crawl_site "{\"url\":\"$site/\",\"find\":\"JS-MARKER\"}"
+expect 'image image/png iVBORw0KGgo' screenshot "{\"url\":\"$site/js.html\"}"
+if answer=$(call read_page "{\"url\":\"$site/missing.html\"}") || [[ "$answer" != *'HTTP 404'* ]]; then
+  printf 'A missing page was reported as readable:\n%s\n' "$answer" >&2
   exit 1
 fi
-jq -e '(.data | length == 2) and any(.data[]; .markdown | contains("static-marker-7f3a")) and any(.data[]; .metadata.sourceURL | endswith("/js.html"))' \
-  <<<"$result" >/dev/null
-printf 'Passed bounded crawl\n'
+printf 'Passed the MCP tools: HTML, PDF, JavaScript, map, crawl, screenshot and a missing page\n'
 
-fc() { FIRECRAWL_API_URL=$api FIRECRAWL_API_KEY=$FIRECRAWL_LOCAL_TOKEN "$here/../skills/firecrawl-local/scripts/fc.sh" "$@"; }
-fc page "$site/static.html" | grep 'lines, HTTP 200' >/dev/null
-fc map "$site/static.html" no-such-page | grep ': 0 URLs$' >/dev/null
-fc batch "$site/static.html" "$site/js.html" "$site/missing.html" | grep 'completed, 2 of 3 pages usable$' >/dev/null
-file -b "$(fc shot "$site/js.html")" | grep '^PNG image data' >/dev/null
-if fc page "$site/missing.html" >/dev/null 2>&1; then
-  printf 'fc.sh reported a missing page as usable\n' >&2
-  exit 1
-fi
-printf "Passed the skill's script, with a screenshot and a missing page\n"
+# https://github.com/firecrawl/firecrawl/issues/6389
+"${compose[@]}" exec -T firecrawl-local sh -c '
+  for process in /proc/[0-9]*; do
+    if grep -qa "^/usr/lib/chromium/" "$process/cmdline" 2>/dev/null; then kill -9 "${process#/proc/}" 2>/dev/null || true; fi
+  done'
+expect js-marker-c91e read_page "{\"url\":\"$site/js.html\"}"
+printf 'Passed recovery from a Chromium crash\n'

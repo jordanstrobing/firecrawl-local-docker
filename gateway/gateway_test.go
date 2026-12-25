@@ -1,0 +1,188 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestReadingOnFromEachOffsetGivesTheWholePage(t *testing.T) {
+	page := strings.Repeat("Zażółć gęślą jaźń 漢字 🙂 ", 40) + "\n" + strings.Repeat("A line.\n", 200) + strings.Repeat("é", 999)
+	var whole strings.Builder
+	for offset, reads := 0, 0; ; reads++ {
+		part, next := clip(page, offset, 100)
+		whole.WriteString(part)
+		if next == 0 {
+			break
+		}
+		if next <= offset || reads > len(page) {
+			t.Fatalf("no progress at offset %d", offset)
+		}
+		offset = next
+	}
+	if whole.String() != page {
+		t.Error("the parts don't add up to the page")
+	}
+}
+
+func TestOffsetsPointAtWhatTheyDescribe(t *testing.T) {
+	page := "# One\ntext\n```sh\n# a comment\n```\n## Two\n" + strings.Repeat("ż", 400) + " needle here\n"
+	got := headings(page, 1)
+	if len(got) != 1 || !strings.HasPrefix(page[got[0].offset:], "## Two") {
+		t.Errorf("headings after the first = %v, want only Two", got)
+	}
+	found := matches(page, "NEEDLE")
+	if len(found) != 1 || !strings.Contains(found[0].text, "needle here") || !strings.HasSuffix(page, page[found[0].offset:]) || found[0].offset == 0 {
+		t.Errorf("matches = %v", found)
+	}
+}
+
+func TestComposeFilesWrittenForOlderImagesStillWork(t *testing.T) {
+	listen, engine, err := splitArgs([]string{"--host", "0.0.0.0", "--allowed-host", "myserver", "--port=4000"})
+	want := []string{"serve", "--host", "127.0.0.1", "--port", "3003", "--allowed-host", "myserver"}
+	if err != nil || listen != "0.0.0.0:4000" || !slices.Equal(engine, want) {
+		t.Errorf("got %q %q %v", listen, engine, err)
+	}
+}
+
+// fakeEngine answers like Firecrawl Local, with pages by URL.
+func fakeEngine(t *testing.T, scrape func(options map[string]any) string) *httptest.Server {
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"code":"UNAUTHORIZED"}`)
+			return
+		}
+		if r.URL.Path == "/v2/scrape" {
+			var options map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&options)
+			fmt.Fprintf(w, `{"success":true,"data":%s}`, scrape(options))
+		}
+	}))
+	t.Cleanup(engine.Close)
+	return engine
+}
+
+type withToken string
+
+func (token withToken) RoundTrip(r *http.Request) (*http.Response, error) {
+	r.Header.Set("Authorization", "Bearer "+string(token))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func connect(t *testing.T, engine *httptest.Server, token string) (*mcp.ClientSession, error) {
+	address, _ := url.Parse(engine.URL)
+	gateway := httptest.NewServer(newHandler(&supervisor{url: address}, false))
+	t.Cleanup(gateway.Close)
+	return mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{
+		Endpoint: gateway.URL + "/mcp", HTTPClient: &http.Client{Transport: withToken(token)},
+	}, nil)
+}
+
+func read(t *testing.T, session *mcp.ClientSession, arguments map[string]any) (string, bool) {
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "read_page", Arguments: arguments})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result.Content[0].(*mcp.TextContent).Text, result.IsError
+}
+
+func TestAgentsNeedTheToken(t *testing.T) {
+	if _, err := connect(t, fakeEngine(t, nil), "wrong"); err == nil {
+		t.Error("connected with a wrong token")
+	}
+}
+
+// Tool definitions are in an agent's context whether or not it reads anything.
+// The official server's take about 175,000 characters.
+func TestToolDefinitionsStaySmall(t *testing.T) {
+	session, err := connect(t, fakeEngine(t, nil), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, _ := json.Marshal(listed.Tools)
+	if size := len(definitions) + len(session.InitializeResult().Instructions); size > 6000 {
+		t.Errorf("tool definitions and instructions take %d characters, more than 6,000", size)
+	}
+}
+
+func TestReadingOnUsesTheSameCopyOfThePage(t *testing.T) {
+	fetches := 0
+	session, err := connect(t, fakeEngine(t, func(map[string]any) string {
+		fetches++
+		page, _ := json.Marshal(strings.Repeat(fmt.Sprintf("version %d\n", fetches), 5000))
+		return fmt.Sprintf(`{"markdown":%s,"metadata":{"statusCode":200,"sourceURL":"https://a.test/"}}`, page)
+	}), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read(t, session, map[string]any{"url": "https://a.test/"})
+	if more, _ := read(t, session, map[string]any{"url": "https://a.test/", "offset": 20000}); strings.Contains(more, "version 2") {
+		t.Error("reading on fetched the page again")
+	}
+	if fresh, _ := read(t, session, map[string]any{"url": "https://a.test/"}); !strings.Contains(fresh, "version 2") {
+		t.Error("a new read returned the old copy")
+	}
+}
+
+func TestUnusablePagesAreErrors(t *testing.T) {
+	pages := map[string]string{
+		"https://a.test/missing": `{"markdown":"Not here","metadata":{"statusCode":404}}`,
+		"https://a.test/blocked": `{"markdown":"Just a moment","blocked":true,"metadata":{"statusCode":200}}`,
+		"https://a.test/empty":   `{"markdown":" ","metadata":{"statusCode":200}}`,
+	}
+	session, err := connect(t, fakeEngine(t, func(options map[string]any) string { return pages[options["url"].(string)] }), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for page := range pages {
+		if answer, isError := read(t, session, map[string]any{"url": page}); !isError {
+			t.Errorf("%s was reported as readable: %s", page, answer)
+		}
+	}
+}
+
+// https://github.com/firecrawl/firecrawl/issues/5956
+func TestSitesThatRefuseMarkdownAreAskedForHTML(t *testing.T) {
+	session, err := connect(t, fakeEngine(t, func(options map[string]any) string {
+		if options["headers"] == nil {
+			return `{"markdown":"Not found","metadata":{"statusCode":404}}`
+		}
+		return `{"markdown":"Welcome","metadata":{"statusCode":200}}`
+	}), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, isError := read(t, session, map[string]any{"url": "https://react.test/"}); isError || !strings.Contains(answer, "Welcome") {
+		t.Errorf("got %q", answer)
+	}
+}
+
+// Mapping one language of a documentation site shouldn't list every translation.
+func TestMapKeepsToTheSection(t *testing.T) {
+	urls := []string{"https://a.com/de/x", "https://a.com/en/x", "https://a.com/en/sub/y", "https://b.com/z"}
+	for start, want := range map[string]string{
+		"https://a.com/en/":    "2 URLs under https://a.com/en/ (and 2 elsewhere)\nhttps://a.com/en/x\nhttps://a.com/en/sub/y\n",
+		"https://a.com/en":     "2 URLs under https://a.com/en/ (and 2 elsewhere)\nhttps://a.com/en/x\nhttps://a.com/en/sub/y\n",
+		"https://a.com/en/x#1": "2 URLs under https://a.com/en/ (and 2 elsewhere)\nhttps://a.com/en/x\nhttps://a.com/en/sub/y\n",
+		"https://a.com":        "3 URLs under https://a.com/ (and 1 elsewhere)\nhttps://a.com/de/x\nhttps://a.com/en/x\nhttps://a.com/en/sub/y\n",
+		"https://c.com/":       "4 URLs\n" + strings.Join(urls, "\n") + "\n",
+		"c.com":                "4 URLs\n" + strings.Join(urls, "\n") + "\n",
+	} {
+		if got := listURLs(start, urls); got != want {
+			t.Errorf("%s: got %q", start, got)
+		}
+	}
+}

@@ -26,12 +26,14 @@ jobs:
         uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
 
       - name: Shell scripts (shellcheck)
-        run: shellcheck test/*.sh skills/*/scripts/*.sh
+        run: shellcheck setup.sh test/*.sh
 
-      - name: Agent Skill (skills-ref, the Agent Skills reference validator)
-        run: >-
-          pipx run --spec "git+https://github.com/agentskills/agentskills@83021e2be457a9b6679148719c1f6074f0ad975e#subdirectory=skills-ref"
-          skills-ref validate skills/firecrawl-local
-
+      # Every process in the container gets what this allows. clone3 has to stay
+      # refused: its flags can't be filtered.
       - name: Seccomp profile
-        run: jq -e '.defaultAction == "SCMP_ACT_ERRNO"' seccomp_profile.json
+        run: |
+          jq -e '
+            .defaultAction == "SCMP_ACT_ERRNO"
+            and ([.syscalls[] | select(.action == "SCMP_ACT_ALLOW" and .includes == null and (.args // []) == []) | .names[]]
+              | any(IN("clone", "clone3", "unshare", "setns", "mount", "bpf", "io_uring_setup")) | not)
+          ' seccomp_profile.json

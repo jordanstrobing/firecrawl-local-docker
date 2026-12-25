@@ -16,6 +16,8 @@
   automergeType: 'pr',
   platformAutomerge: false,
 
+  postUpdateOptions: ['gomodTidy'],
+
   packageRules: [
     {
       description: 'Major versions wait for a person.',

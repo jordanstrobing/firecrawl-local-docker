@@ -104,7 +104,7 @@ if answer=$(call read_page "{\"url\":\"$site/missing.html\"}") || [[ "$answer" !
   printf 'A missing page was reported as readable:\n%s\n' "$answer" >&2
   exit 1
 fi
-order='["fill Full name Ada Lovelace","fill Email a@b.test","fill Delivery 2026-12-30","fill Password 123","select Size Large","click Gift wrap","click Order"]'
+order='["click Accept all","fill Full name Ada Lovelace","fill Email a@b.test","fill Delivery 2026-12-30","fill Password 123","select Size Large","click Gift wrap","click Order"]'
 answer=$(call browse "{\"page\":\"$site/shop.html\",\"do\":$order}")
 if [[ "$answer" != *'ordered Ada Lovelace,a@b.test,2026-12-30,3,Large,true'* || "$answer" == *-instruction* ]]; then
   printf 'A form was not filled in as asked, or hidden text was shown:\n%s\n' "$answer" >&2
@@ -125,5 +125,9 @@ printf 'Passed the MCP tools: HTML, PDF, JavaScript, map, site search, screensho
     if grep -qa "^/usr/lib/chromium/" "$process/cmdline" 2>/dev/null; then kill -9 "${process#/proc/}" 2>/dev/null || true; fi
   done'
 expect js-marker-c91e read_page "{\"url\":\"$site/js.html\"}"
-expect optional-cookies-declined browse "{\"page\":\"$site/shop.html\"}"
+answer=$(call browse "{\"page\":\"$site/shop.html\"}")
+if [[ "$answer" != *'Accept all'* || "$answer" == *invitation-declined* ]]; then
+  printf 'Opening a page clicked something on it:\n%s\n' "$answer" >&2
+  exit 1
+fi
 printf 'Passed recovery from a Chromium crash\n'

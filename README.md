@@ -45,7 +45,7 @@ Run the command it prints on the device where your agents are. Without Tailscale
 | Tool | |
 | --- | --- |
 | `read_page` | Read a page, PDF or Office document. Long ones come in parts, with an outline of the rest. With `find`, returns only the passages about a question, some keywords or exact text. Leaves out the addresses of pictures and footnotes, which can be half of a page's text. A missing page comes back with the closest real addresses. GitHub, Stack Overflow, npm and posts on X are read through their official APIs, so they aren't blocked. |
-| `browse` | Use a page like a person: click, fill in, choose, scroll, repeat until something appears. The agent gets the page as text, with a number for everything it can use, then only what each step changed. Optional cookies are declined. |
+| `browse` | Use a page like a person: click, fill in, choose, scroll, repeat until something appears. The agent gets the page as text, with a number for everything it can use, then only what each step changed. |
 | `map_site` | List a site's URLs to find the right page. |
 | `search_site` | Look for something on a whole site. Picks the likeliest pages from its sitemap and `llms.txt`, reads 20 at most, and returns the passages about it. |
 | `read_library` | Look inside a library's newest release on npm, PyPI, crates.io, Go's module proxy, Maven Central or RubyGems, or any public GitHub repository: its code, documentation and changelog. With `since`, shows what changed after the version you use, even without a changelog. |

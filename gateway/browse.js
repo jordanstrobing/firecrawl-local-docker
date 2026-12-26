@@ -138,7 +138,8 @@
     // While a dialog is open, the page behind it can't be used.
     const dialog = [...document.querySelectorAll('dialog[open], [role=dialog][aria-modal=true], [role=alertdialog]')].filter(seen).pop();
     if (dialog) { lines.push('(A dialog is open. It covers the page.)'); visit(dialog); end(); }
-    else if (document.body) visit(document.body);
+    // Behind a question about cookies, the page can still be read.
+    if (document.body && (!dialog || /cookie/i.test(dialog.innerText) && dialog.innerText.length < 3000)) visit(document.body);
     end();
     return { title: document.title, url: location.href, lines };
   };
@@ -176,15 +177,6 @@
     const match = all.find(([, n]) => n === wanted) || all.find(([, n]) => n.startsWith(wanted)) || all.find(([, n]) => n.includes(wanted));
     if (!match) throw new Error(`nothing on the page to use is called "${what}"`);
     return match[0];
-  };
-
-  const aboutCookies = element => {
-    for (let n = 0; element && n < 8; n++, element = element.parentElement || element.getRootNode().host) {
-      const text = element.innerText || '';
-      if (text.length > 3000) return false;
-      if (/cookie|consent/i.test(text)) return true;
-    }
-    return false;
   };
 
   globalThis.browse = {
@@ -265,12 +257,6 @@
       if (target.scrollHeight <= innerHeight + 10) for (const e of document.querySelectorAll('*')) if (e.scrollHeight > e.clientHeight + 100 && e.clientHeight > innerHeight / 2 && /auto|scroll/.test(getComputedStyle(e).overflowY)) target = e;
       target.scrollBy({ top: target.clientHeight * 0.9, behavior: 'instant' });
       return target.scrollTop + target.clientHeight >= target.scrollHeight - 2;
-    },
-    // Says no to optional cookies, if a banner has a button for that.
-    decline: () => {
-      const no = [...everything()].find(e => /^(reject|decline|refuse|deny|disagree)\b|\b(necessary|essential|required)( cookies)? only\b|\bonly (the )?(strictly )?(necessary|essential|required)\b|^continue without/i.test(kind(e) && name(e)) && seen(e) && aboutCookies(e));
-      no?.click();
-      return Boolean(no);
     },
   };
 })()

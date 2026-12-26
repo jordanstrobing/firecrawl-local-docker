@@ -366,13 +366,6 @@ func (p *tab) open(ctx context.Context, address string) error {
 		return fmt.Errorf("%s doesn't open: %s", address, result.Error)
 	}
 	p.settle(ctx)
-	var declined bool
-	if err := p.run(ctx, "decline", nil, &declined); err == nil && declined {
-		p.settle(ctx)
-		p.state.Lock()
-		p.asked = append(p.asked, "The page asked about cookies. The optional ones were declined.")
-		p.state.Unlock()
-	}
 	return nil
 }
 

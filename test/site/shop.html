@@ -4,7 +4,7 @@
   .cover { position: fixed; inset: 0; background: #0008; z-index: 9 }
   .hidden-input { position: absolute; opacity: 0; width: 0; height: 0 }
 </style>
-<div class="cover consent"><p>We use cookies</p><button onclick="this.parentElement.remove()">Accept all</button><button onclick="this.parentElement.remove(); cookies.textContent = 'optional-cookies-declined'">Reject optional</button></div>
+<div class="cover consent"><p>We use cookies</p><button onclick="this.parentElement.remove()">Accept all</button></div>
 <h1>Shop</h1>
 <p style="position:absolute;left:-9999px">off-page-instruction</p>
 <p style="opacity:0">transparent-instruction</p>
@@ -19,11 +19,12 @@
   <input type="checkbox" id="gift" class="hidden-input"><label for="gift">Gift wrap</label>
   <button>Order</button>
 </form>
-<output id="done"></output> <output id="cookies"></output>
+<output id="done"></output>
 <button role="combobox" aria-label="Country" aria-expanded="false" id="country">Choose</button>
 <ul role="listbox" id="countries" hidden><li role="option">Norway<li role="option">Chile</ul>
 <ul id="list"><li>product 1</ul>
 <button id="more">Load more</button>
+<button onclick="done.textContent = 'invitation-declined'">Decline</button>
 <button id="remove">Remove everything</button>
 <a href="static.html" target="_blank">Terms</a>
 <iframe title="inner" srcdoc="<button onclick='this.textContent=&quot;inner-clicked&quot;'>Inner button</button>" height="60"></iframe>

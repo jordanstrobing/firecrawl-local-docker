@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"maps"
 	"net/http"
@@ -27,10 +28,13 @@ type engine struct {
 
 // document is a scraped page.
 type document struct {
-	Markdown   string `json:"markdown"`
-	Screenshot string `json:"screenshot"`
-	Warning    string `json:"warning"`
-	Blocked    bool   `json:"blocked"`
+	Markdown   string   `json:"markdown"`
+	Screenshot string   `json:"screenshot"`
+	Warning    string   `json:"warning"`
+	HTML       string   `json:"rawHtml"`
+	Blocked    bool     `json:"blocked"`
+	buttons    []string // that may show more
+	start      int      // where the address points to in it
 	Metadata   struct {
 		Title      string `json:"title"`
 		SourceURL  string `json:"sourceURL"`
@@ -47,9 +51,9 @@ func (d *document) problem() string {
 	case d.Metadata.StatusCode >= 400:
 		return fmt.Sprintf("the site answered HTTP %d, so this is its error page", d.Metadata.StatusCode)
 	case d.Blocked:
-		return "the site blocked this server"
+		return "the site refuses to answer this server, and will again. Look for the same information elsewhere, or in a public copy, which may be at https://web.archive.org/web/" + d.Metadata.SourceURL
 	case strings.TrimSpace(d.Markdown) == "" && d.Screenshot == "":
-		return "the page came back empty"
+		return "the page came back empty. browse shows what a person would see there"
 	}
 	return ""
 }
@@ -119,7 +123,7 @@ func (e *engine) scrape(ctx context.Context, options map[string]any) (*document,
 			doc = second
 		}
 	}
-	if err == nil && options["waitFor"] == nil && stillLoading(doc.Markdown) {
+	if err == nil && options["waitFor"] == nil && doc.Metadata.StatusCode < 400 && stillLoading(doc.Markdown) {
 		slower := maps.Clone(options)
 		slower["waitFor"] = 3000
 		if second, err := e.scrapeOnce(ctx, slower); err == nil && len(second.Markdown) > len(doc.Markdown) {
@@ -149,12 +153,12 @@ func (e *engine) scrapePatiently(ctx context.Context, options map[string]any) (*
 
 var patience = 5 * time.Second
 
-var loading = regexp.MustCompile(`(?i)\b(loading|please wait)\b`)
+var loading = regexp.MustCompile(`(?i)\b(loading|please wait|enable javascript|interactive)\b`)
 
 // stillLoading reports whether a page seems to have been read before its
-// content arrived: it's short, and says that it's loading.
+// content arrived: there's nothing, or a bit that says so.
 func stillLoading(markdown string) bool {
-	return len(markdown) < 200 && loading.MatchString(markdown)
+	return strings.TrimSpace(markdown) == "" || len(markdown) < 500 && loading.MatchString(markdown)
 }
 
 func (e *engine) scrapeOnce(ctx context.Context, options map[string]any) (*document, error) {
@@ -165,6 +169,7 @@ func (e *engine) scrapeOnce(ctx context.Context, options map[string]any) (*docum
 	if options["onlyMainContent"] == true {
 		answer.Data.lighten()
 	}
+	answer.Data.buttons, answer.Data.HTML = usefulButtons(answer.Data.HTML), ""
 	return &answer.Data, nil
 }
 
@@ -208,4 +213,32 @@ func (e *engine) similar(ctx context.Context, missing string) []string {
 		closest = append(closest, p.text)
 	}
 	return closest
+}
+
+var (
+	buttonTag  = regexp.MustCompile(`(?is)<button\b[^>]*>(.*?)</button>|<\w+\b[^>]*\brole="?(?:tab|button)\b[^>]*>([^<]{1,60})<|<input\b[^>]*\btype="?(password)\b`)
+	showsMore  = regexp.MustCompile(`(?i)^(load|show|view|see|fetch)( \w+)? (more|all|older|next|results|details)\b|^(more|next|next page|older|search|filters?|apply|continue|submit|calculate|closed|sign in|log in)$|\b(calculate|estimate)\b`)
+	scriptText = regexp.MustCompile(`(?is)<(script|style|svg)\b.*?</(script|style|svg)>`)
+)
+
+// usefulButtons lists the buttons of a page that may show more of it. Its
+// markdown doesn't have them, so an agent wouldn't know.
+func usefulButtons(page string) []string {
+	var names []string
+	page = scriptText.ReplaceAllString(page, "")
+	for _, m := range buttonTag.FindAllStringSubmatch(page, -1) {
+		name := strings.Join(strings.Fields(html.UnescapeString(anyTag.ReplaceAllString(m[1]+m[2], " "))), " ")
+		if m[3] != "" {
+			name = "Password"
+		} else if !showsMore.MatchString(name) || len(name) > 40 {
+			continue
+		}
+		if !slices.Contains(names, name) && len(names) < 6 {
+			names = append(names, name)
+		}
+	}
+	if slices.Equal(names, []string{"Search"}) {
+		return nil // nearly every site has one
+	}
+	return names
 }

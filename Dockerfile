@@ -74,10 +74,10 @@ COPY --from=gateway /out/bin/gateway /usr/local/bin/gateway
 COPY --from=gateway /out/share/doc/gateway/ /usr/share/doc/gateway/
 COPY --from=gateway /out/share/blink-8M/ /usr/share/blink-8M/
 COPY licenses/blink-8M.txt /usr/share/doc/blink-8M/LICENSE
-# Web pages run in Chromium, so start it without the server's token and API key.
+# Web pages run in Chromium, so start it without the server's secrets.
 COPY --chmod=755 <<'EOF' /usr/local/bin/chromium
 #!/bin/sh
-unset FIRECRAWL_LOCAL_TOKEN FIRECRAWL_API_KEY
+unset FIRECRAWL_LOCAL_TOKEN FIRECRAWL_API_KEY GITHUB_TOKEN
 exec /usr/lib/chromium/chromium-headless-shell "$@"
 EOF
 

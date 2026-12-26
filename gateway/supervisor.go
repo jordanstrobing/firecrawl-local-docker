@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -48,6 +49,7 @@ func (s *supervisor) run(ctx context.Context) error {
 		cmd := exec.CommandContext(engineCtx, engineBinary, s.args...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		cmd.Env = append(userAgent(ctx), os.Environ()...) // the owner's own setting wins
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(v string) bool { return strings.HasPrefix(v, "GITHUB_TOKEN=") })
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		// SIGTERM lets it close Chromium. Docker kills the container after 10 seconds.
 		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }

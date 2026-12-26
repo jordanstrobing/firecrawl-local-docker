@@ -1,0 +1,45 @@
+<!doctype html>
+<title>Shop</title>
+<style>
+  .cover { position: fixed; inset: 0; background: #0008; z-index: 9 }
+  .hidden-input { position: absolute; opacity: 0; width: 0; height: 0 }
+</style>
+<div class="cover consent"><p>We use cookies</p><button onclick="this.parentElement.remove()">Accept all</button></div>
+<h1>Shop</h1>
+<p style="position:absolute;left:-9999px">off-page-instruction</p>
+<p style="opacity:0">transparent-instruction</p>
+<p aria-hidden="true">aria-hidden-instruction</p>
+<p style="font-size:0">tiny-instruction</p>
+<form id="form">
+  <label for="name">Full name</label> <input id="name" required>
+  <input type="email" placeholder="Email">
+  <input type="date" aria-label="Delivery">
+  <input type="password" aria-label="Password">
+  <select aria-label="Size"><option>Small<option>Large</select>
+  <input type="checkbox" id="gift" class="hidden-input"><label for="gift">Gift wrap</label>
+  <button>Order</button>
+</form>
+<output id="done"></output>
+<ul id="list"><li>product 1</ul>
+<button id="more">Load more</button>
+<button id="remove">Remove everything</button>
+<a href="static.html" target="_blank">Terms</a>
+<iframe title="inner" srcdoc="<button onclick='this.textContent=&quot;inner-clicked&quot;'>Inner button</button>" height="60"></iframe>
+<my-field></my-field>
+<script>
+  form.onsubmit = event => {
+    event.preventDefault();
+    const [name, email, date, password, size, gift] = form.elements;
+    done.textContent = 'ordered ' + [name.value, email.value, date.value, password.value.length, size.value, gift.checked].join(',');
+  };
+  let shown = 1;
+  more.onclick = () => setTimeout(() => list.insertAdjacentHTML('beforeend', `<li>product ${++shown}`), 300);
+  remove.onclick = () => { done.textContent = confirm('Really remove?') ? 'all-removed' : 'kept'; };
+  customElements.define('my-field', class extends HTMLElement {
+    connectedCallback() {
+      this.attachShadow({ mode: 'open' }).innerHTML = '<input aria-label="Coupon"><button>Apply</button><i></i>';
+      const [input, button, note] = this.shadowRoot.children;
+      button.onclick = () => { note.textContent = 'coupon-' + input.value; };
+    }
+  });
+</script>

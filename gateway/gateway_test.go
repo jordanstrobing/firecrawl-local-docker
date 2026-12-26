@@ -411,13 +411,13 @@ func TestLibraryShowsWhatChangedBetweenVersions(t *testing.T) {
 		_ = zipped.Close()
 	}))
 	defer registry.Close()
-	registryHosts = append(registryHosts, "127.0.0.1")
+	officialHosts = append(officialHosts, "127.0.0.1")
 	reader := &tools{packages: newCache[*contents](3)}
-	before, err := reader.unpack(t.Context(), registry.URL+"/1.tgz")
+	before, err := reader.unpack(t.Context(), registry.URL+"/1.tgz", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := reader.unpack(t.Context(), registry.URL+"/2.tgz")
+	after, err := reader.unpack(t.Context(), registry.URL+"/2.tgz", "")
 	if err != nil {
 		t.Fatal(err)
 	}

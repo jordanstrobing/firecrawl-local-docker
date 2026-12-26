@@ -10,7 +10,9 @@ import (
 	"image"
 	"image/draw"
 	"image/png"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +42,11 @@ const (
 
 	siteDescription = `Look for something on a whole site, or the section of it below a URL, when you don't know which page it's on. Picks the pages most likely to have it, reads them, and returns the passages about it.`
 
-	libraryDescription = `Look inside a library's newest release, straight from its registry: version, release date, code, documentation and changelog. Use it before writing code against a library, and with since to upgrade one: search engines and your memory are often releases behind. With find, returns only the passages about it.`
+	libraryDescription = `Look inside a library's newest release, or a GitHub repository: version, date, code, documentation and changelog. Use it before writing code against a library, and with since to upgrade one: search engines and your memory are often releases behind. With find, returns only the passages about it.`
+
+	browseDescription = `Use a page like a person, for what read_page can't reach: search forms, filters, tabs, "load more". Returns the text with a number for everything that can be used, and later only what changed. Give several steps at once. Don't buy, send or delete anything unless the user asked for exactly that.`
+
+	issuesDescription = `Find out how others solved a problem or error with a GitHub project. Returns the closest issues, how they ended and the most telling replies.`
 
 	screenshotDescription = `See how a page looks, as an image. Use it for layout, charts, or to check what is actually visible. Shows 1,600 pixels of the page's height at a time; pass top to see further down.`
 
@@ -78,11 +84,17 @@ type searchInput struct {
 
 func mcpHandler(engine *supervisor, search bool) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "firecrawl-local", Version: "2"}, &mcp.ServerOptions{Instructions: instructions})
-	t := &tools{engine: engine, pages: newCache[*document](200), sites: newCache[siteIndex](200), packages: newCache[*contents](3)}
+	t := &tools{engine: engine, pages: newCache[*document](200), sites: newCache[siteIndex](200), packages: newCache[*contents](3), tabs: newTabs()}
 	add(server, t, "read_page", readDescription, t.readPage)
 	add(server, t, "map_site", mapDescription, t.mapSite)
 	add(server, t, "search_site", siteDescription, t.searchSite)
 	add(server, t, "read_library", libraryDescription, t.readLibrary)
+	browsing := browseDescription
+	if sites := signedIn(); sites != "" {
+		browsing += " The user is signed in to: " + sites + "."
+	}
+	add(server, t, "browse", browsing, t.browse)
+	add(server, t, "search_issues", issuesDescription, t.searchIssues)
 	add(server, t, "screenshot", screenshotDescription, t.screenshot)
 	if search {
 		add(server, t, "search_web", searchDescription, t.search)
@@ -101,12 +113,19 @@ type tools struct {
 	pages    *cache[*document]
 	sites    *cache[siteIndex]
 	packages *cache[*contents]
+	tabs     *tabs
 }
 
-// add registers a read-only tool. Errors go to the agent as the tool's result.
+// add registers a tool. Errors go to the agent as the tool's result.
 func add[In any](server *mcp.Server, t *tools, name, description string, run func(context.Context, *engine, In) ([]mcp.Content, error)) {
-	tool := &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}
-	mcp.AddTool(server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+	tool := &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: name != "browse"}}
+	mcp.AddTool(server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (result *mcp.CallToolResult, _ any, err error) {
+		defer func() { // one odd page must not stop the server for everyone
+			if problem := recover(); problem != nil {
+				log.Printf("%s failed: %v\n%s", name, problem, debug.Stack())
+				err = errors.New("that failed because of a bug in this server. Its log has the details")
+			}
+		}()
 		ctx, cancel := context.WithTimeout(ctx, callTime)
 		defer cancel()
 		content, err := run(ctx, &engine{supervisor: t.engine, bearer: req.Extra.Header.Get("Authorization")}, in)
@@ -130,7 +149,7 @@ func text(s string) []mcp.Content { return []mcp.Content{&mcp.TextContent{Text: 
 func (in readInput) options() map[string]any {
 	options := map[string]any{
 		"url":             address(in.URL),
-		"formats":         []string{"markdown"},
+		"formats":         []string{"markdown", "rawHtml"},
 		"onlyMainContent": !in.Everything,
 		// Button labels end up inside the text, such as "Copy" glued to the
 		// first line of a code block.
@@ -149,6 +168,19 @@ func (t *tools) readPage(ctx context.Context, e *engine, in readInput) ([]mcp.Co
 	var doc *document
 	if in.Offset > 0 {
 		doc, _ = t.pages.get(key)
+	}
+	if doc == nil && !in.Render && !in.Everything {
+		var result []mcp.Content
+		var err error
+		if doc, result, err = t.official(ctx, in); err != nil || result != nil {
+			return result, err
+		}
+		if doc != nil {
+			t.pages.put(key, doc)
+			if in.Offset == 0 {
+				in.Offset = doc.start
+			}
+		}
 	}
 	if doc == nil {
 		var err error
@@ -169,6 +201,9 @@ func (t *tools) readPage(ctx context.Context, e *engine, in readInput) ([]mcp.Co
 		return nil, errors.New(describe(doc, problem))
 	}
 	found := format(search([]string{doc.Markdown}, in.Find), 1, func(int) string { return describe(doc, "") })
+	if found == "" && len(doc.Markdown) < foundChars {
+		return pageResult(doc, 0) // as short as an outline
+	}
 	if found == "" {
 		return text(fmt.Sprintf("%s\nNothing on this page matches %q. Its headings, by offset:\n%s",
 			describe(doc, ""), in.Find, outline(headings(doc.Markdown, 0)))), nil
@@ -191,6 +226,8 @@ func pageResult(doc *document, offset int) ([]mcp.Content, error) {
 			result += " Headings still to come, by offset:\n" + outline(rest)
 		}
 		result = strings.TrimSpace(result) + "]"
+	} else if len(doc.buttons) > 0 {
+		result += "\n\n[There may be more behind these, which browse can use: " + strings.Join(doc.buttons, ", ") + "]"
 	}
 	return text(result), nil
 }

@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,10 +51,8 @@ func (t *tools) official(ctx context.Context, in readInput) (*document, []mcp.Co
 	}
 	repo, kind, rest, anchor := m[1], m[2], m[3], m[4]
 	owner, _, _ := strings.Cut(repo, "/")
-	for _, other := range notRepositories {
-		if owner == other {
-			return nil, nil, nil
-		}
+	if slices.Contains(notRepositories, owner) {
+		return nil, nil, nil
 	}
 	switch kind {
 	case "":

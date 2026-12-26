@@ -20,7 +20,7 @@ import (
 
 // searchSite finds passages on a site without knowing the page. It ranks the
 // addresses in the site's sitemaps, with the descriptions in its llms.txt, and
-// reads the most promising ones. If they list only a few, it follows links.
+// reads the most promising ones. If they list only a few, it follows links too.
 func (t *tools) searchSite(ctx context.Context, e *engine, in siteInput) ([]mcp.Content, error) {
 	if strings.TrimSpace(in.Find) == "" {
 		return nil, errors.New("say what to find. To list a site's pages, use map_site")
@@ -32,24 +32,33 @@ func (t *tools) searchSite(ctx context.Context, e *engine, in siteInput) ([]mcp.
 	}
 	ctx, cancel := context.WithTimeout(ctx, siteTime)
 	defer cancel()
-	likely, known := likelyPages(t.siteIndex(ctx, e, in.URL), in.URL, in.Find)
+	site := t.siteIndex(ctx, e, in.URL)
+	site.urls = append(slices.Clone(site.urls), in.URL)
 	var result siteResult
-	if known < limit {
-		docs, err := e.follow(ctx, in.URL, limit)
-		if err != nil {
-			return nil, err
+	asked := map[string]bool{}
+	likely, known := likelyPages(site, in.URL, in.Find)
+	// A few pages at a time, best first, to load no more than it takes. Sites
+	// block visitors that load many.
+	for ctx.Err() == nil {
+		likely = slices.DeleteFunc(likely, func(u string) bool { return asked[u] })
+		batch := likely[:min(5, len(likely), limit-len(asked))]
+		if len(batch) == 0 {
+			break
 		}
+		for _, u := range batch {
+			asked[u] = true
+		}
+		docs := t.readAll(ctx, e, batch)
 		result.add(docs)
 		result.found = search(result.pages, in.Find)
-	} else {
-		// A few pages at a time, best first, to load no more than it takes. Sites
-		// block visitors that load many.
-		for batch := range slices.Chunk(likely[:limit], 5) {
-			result.add(t.readAll(ctx, e, batch))
-			result.found = search(result.pages, in.Find)
-			if answered(result.found) || result.refused || ctx.Err() != nil {
-				break
+		if answered(result.found) || result.refused {
+			break
+		}
+		if known < fewPages { // there's no sitemap, or it's not all of the site
+			for _, doc := range docs {
+				site.urls = append(site.urls, doc.links()...)
 			}
+			likely, known = likelyPages(site, in.URL, in.Find)
 		}
 	}
 
@@ -59,10 +68,7 @@ func (t *tools) searchSite(ctx context.Context, e *engine, in siteInput) ([]mcp.
 		}
 		return nil, errors.New("none of the site's pages could be read, for example " + result.problem)
 	}
-	summary := fmt.Sprintf("Read %d of the site's %d pages, the likeliest first.", len(result.read), known)
-	if known < limit {
-		summary = fmt.Sprintf("Followed links and read %d pages.", len(result.read))
-	}
+	summary := fmt.Sprintf("Read %d of the %d pages it could list, the likeliest first.", len(result.read), known)
 	if result.failed > 0 {
 		summary += fmt.Sprintf(" %d more couldn't be read, for example %s.", result.failed, result.problem)
 	}
@@ -72,6 +78,31 @@ func (t *tools) searchSite(ctx context.Context, e *engine, in siteInput) ([]mcp.
 	found := format(result.found, len(result.pages), func(page int) string { return describe(result.read[page], "") })
 	return text(summary + "\n\n" + cmp.Or(found, "Nothing on them matches. Try other words, or map_site to see the site's pages.")), nil
 }
+
+const fewPages = 100
+
+var linkTarget = regexp.MustCompile(`\]\(<?([^()\s<>]+)`)
+
+// links are the pages that this one links to.
+func (d *document) links() []string {
+	if d == nil {
+		return nil
+	}
+	base, err := url.Parse(cmp.Or(d.Metadata.URL, d.Metadata.SourceURL))
+	if err != nil {
+		return nil
+	}
+	var all []string
+	for _, m := range linkTarget.FindAllStringSubmatch(d.Markdown, -1) {
+		if link, err := base.Parse(m[1]); err == nil && link.Host == base.Host && !notPages.MatchString(link.Path) {
+			link.Fragment, link.RawQuery = "", ""
+			all = append(all, link.String())
+		}
+	}
+	return all
+}
+
+var notPages = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|svg|webp|ico|css|js|zip|gz|bz2|xz|exe|dmg|mp[34]|webm|woff2?)$`)
 
 // siteResult is what a site search has read so far.
 type siteResult struct {
@@ -236,50 +267,4 @@ func (e *engine) descriptions(ctx context.Context, start string) map[string]stri
 		}
 	}
 	return found
-}
-
-// follow reads up to limit pages by following links from start.
-func (e *engine) follow(ctx context.Context, start string, limit int) ([]*document, error) {
-	generation := e.current()
-	options := readInput{}.options()
-	delete(options, "url")
-	var started struct{ ID string }
-	if err := e.call(ctx, http.MethodPost, "v2/crawl", map[string]any{
-		"url": start, "limit": limit, "maxConcurrency": 4, "scrapeOptions": options,
-	}, &started); err != nil {
-		return nil, err
-	}
-	job := "v2/crawl/" + started.ID
-	defer func() { // stops it if it's still running
-		_ = e.call(context.WithoutCancel(ctx), http.MethodDelete, job, nil, nil)
-	}()
-
-	deadline := time.Now().Add(siteTime)
-	for {
-		var crawl struct {
-			Status string
-			Data   []*document
-			Errors []struct{ URL, Error string }
-		}
-		if err := e.call(ctx, http.MethodGet, job, nil, &crawl); err != nil {
-			return nil, err
-		}
-		if crawl.Status != "scraping" || time.Now().After(deadline) {
-			for _, doc := range crawl.Data {
-				doc.lighten()
-				if lostBrowser(doc.Warning) {
-					e.restart(generation, "it lost its browser") // for the next call
-				}
-			}
-			if len(crawl.Data) == 0 && len(crawl.Errors) > 0 {
-				return nil, errors.New(crawl.Errors[0].Error)
-			}
-			return crawl.Data, nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
 }

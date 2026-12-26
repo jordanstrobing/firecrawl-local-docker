@@ -2,8 +2,8 @@
 // loopback port and puts an MCP server for agents, at /mcp, in front of it. Every
 // other request goes through to Firecrawl Local's own API unchanged.
 //
-// It holds no token and makes no access decisions: Firecrawl Local checks the
-// token and Host of every request, including the ones to /mcp.
+// It leaves access to Firecrawl Local, which checks the token and Host of every
+// request, including the ones to /mcp. It only makes sure that there is a token.
 package main
 
 import (
@@ -11,15 +11,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -53,11 +56,15 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := checkToken(listen, engineArgs); err != nil {
+		return err
+	}
 	if folder := os.Getenv("GATEWAY_MODEL"); folder != "" {
 		if meaning, err = loadModel(folder); err != nil {
 			return err
 		}
 	}
+	debug.SetMemoryLimit(768 << 20) // Chromium needs the rest of the container's 2 GB
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
@@ -112,6 +119,27 @@ func splitArgs(args []string) (listen string, engine []string, err error) {
 	return net.JoinHostPort(host, port), engine, nil
 }
 
+// checkToken refuses to serve other devices without a token. Firecrawl Local has
+// the same rule, but only sees the loopback address it gets here.
+func checkToken(listen string, engine []string) error {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return err
+	}
+	if ip, err := netip.ParseAddr(host); host == "localhost" || err == nil && ip.IsLoopback() {
+		return nil
+	}
+	if os.Getenv("FIRECRAWL_LOCAL_TOKEN") != "" {
+		return nil
+	}
+	for i, arg := range engine {
+		if value, ok := strings.CutPrefix(arg, "--token="); ok && value != "" || arg == "--token" && i+1 < len(engine) && engine[i+1] != "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("listening on %s needs a token, or anyone who can reach it could use it. Set FIRECRAWL_LOCAL_TOKEN", host)
+}
+
 // cloudSearch reports whether the owner lets searches go to Firecrawl Cloud.
 func cloudSearch() bool {
 	mode := os.Getenv("FIRECRAWL_CLOUD")
@@ -164,7 +192,9 @@ func (r *recorder) Write(p []byte) (int, error) {
 // for /health with the caller's own Host and token, and passes on any refusal.
 func requireAccess(engine *url.URL, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		check, err := http.NewRequestWithContext(r.Context(), http.MethodGet, engine.JoinPath("health").String(), nil)
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		check, err := http.NewRequestWithContext(ctx, http.MethodGet, engine.JoinPath("health").String(), nil)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

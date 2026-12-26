@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -117,8 +118,11 @@ func startChromium(ctx context.Context, allowPrivate bool) (*chromium, error) {
 	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH")}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	said := &tail{}
+	cmd.Stderr = said
 	err = cmd.Start()
 	_, _ = fromUs.Close(), toUs.Close()
+	started := time.Now()
 	c := &chromium{commands: commands, stop: stop, guard: guard, profile: profile, gone: make(chan struct{}),
 		waiting: map[int]chan reply{}, events: map[string]func(string, json.RawMessage){}}
 	if err != nil {
@@ -129,13 +133,26 @@ func startChromium(ctx context.Context, allowPrivate bool) (*chromium, error) {
 	}
 	go func() {
 		c.listen(answers)
+		stopped := life.Err() != nil
 		stop()
 		_ = cmd.Wait()
+		if !stopped {
+			log.Printf("the browser for browse stopped after %s: %s", time.Since(started).Round(time.Second), said.text)
+		}
 		_, _, _ = commands.Close(), answers.Close(), guard.Close()
 		_ = os.RemoveAll(profile)
 		close(c.gone)
 	}()
 	return c, nil
+}
+
+// tail keeps the end of what is written to it.
+type tail struct{ text []byte }
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.text = append(t.text, p...)
+	t.text = t.text[max(0, len(t.text)-2000):]
+	return len(p), nil
 }
 
 // listen passes on what Chromium says until it ends.

@@ -57,6 +57,10 @@ request() {
   printf '%s\n' "$response"
 }
 
+if docker run --rm "$SMOKE_IMAGE" >/dev/null 2>&1; then
+  printf 'It started for other devices without a token\n' >&2
+  exit 1
+fi
 expect_status 401 "$api/health"
 expect_status 401 -H 'Authorization: Bearer wrong' "$api/health"
 expect_status 403 -H "Authorization: Bearer $FIRECRAWL_LOCAL_TOKEN" -H 'Host: unknown.test' "$api/health"
@@ -100,14 +104,15 @@ if answer=$(call read_page "{\"url\":\"$site/missing.html\"}") || [[ "$answer" !
   printf 'A missing page was reported as readable:\n%s\n' "$answer" >&2
   exit 1
 fi
-order='["click Accept all","fill Full name Ada Lovelace","fill Email a@b.test","fill Delivery 2026-12-30","fill Password 123","select Size Large","click Gift wrap","click Order"]'
+order='["fill Full name Ada Lovelace","fill Email a@b.test","fill Delivery 2026-12-30","fill Password 123","select Size Large","click Gift wrap","click Order"]'
 answer=$(call browse "{\"page\":\"$site/shop.html\",\"do\":$order}")
 if [[ "$answer" != *'ordered Ada Lovelace,a@b.test,2026-12-30,3,Large,true'* || "$answer" == *-instruction* ]]; then
   printf 'A form was not filled in as asked, or hidden text was shown:\n%s\n' "$answer" >&2
   exit 1
 fi
-page=${answer#page } page=${page%%:*}
+page=$(sed -n 's/^page \([a-z0-9]*\): .*/\1/p' <<<"$answer")
 expect inner-clicked browse "{\"page\":\"$page\",\"do\":[\"click Inner button\"]}"
+expect country-Chile browse "{\"page\":\"$page\",\"do\":[\"select Country Chile\"]}"
 expect coupon-X9 browse "{\"page\":\"$page\",\"do\":[\"fill Coupon X9\",\"click Apply\"]}"
 expect 'The answer was Cancel' browse "{\"page\":\"$page\",\"do\":[\"click Remove everything\"]}"
 expect static-marker-7f3a browse "{\"page\":\"$page\",\"do\":[\"click Terms\"]}"
@@ -120,5 +125,5 @@ printf 'Passed the MCP tools: HTML, PDF, JavaScript, map, site search, screensho
     if grep -qa "^/usr/lib/chromium/" "$process/cmdline" 2>/dev/null; then kill -9 "${process#/proc/}" 2>/dev/null || true; fi
   done'
 expect js-marker-c91e read_page "{\"url\":\"$site/js.html\"}"
-expect 'Accept all' browse "{\"page\":\"$site/shop.html\"}"
+expect optional-cookies-declined browse "{\"page\":\"$site/shop.html\"}"
 printf 'Passed recovery from a Chromium crash\n'

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -24,10 +25,11 @@ import (
 var browseScript string
 
 const (
-	maxTabs  = 8
-	tabTime  = 10 * time.Minute // without use
-	stepTime = 15 * time.Second
-	settled  = 500 * time.Millisecond
+	maxTabs   = 8
+	tabTime   = 10 * time.Minute // without use
+	stepTime  = 15 * time.Second
+	stepsTime = 40 * time.Second // for all steps of a call
+	settled   = 500 * time.Millisecond
 )
 
 type browseInput struct {
@@ -50,26 +52,29 @@ type tab struct {
 	typed   bool     // since the page last settled
 
 	state   sync.Mutex
-	loading map[string]bool // requests
-	quiet   time.Time       // since when there are none
-	status  int             // of the page
-	failed  string          // why the page didn't load
-	main    string          // the request for the page
-	asked   []string        // by the page, in dialogs
-	accept  bool            // the next one
-	opened  string          // a new tab that the page opened
-	files   []string        // that it wanted to download
+	loading map[string]string // the hosts of requests, by ID
+	quiet   time.Time         // since when there are none
+	status  int               // of the page
+	failed  string            // why the page didn't load
+	main    string            // the request for the page
+	told    int               // how many of these the agent knows
+	missing []string          // hosts that scripts or data couldn't be loaded from
+	asked   []string          // by the page, in dialogs
+	accept  bool              // the next one
+	opened  string            // a new tab that the page opened
+	files   []string          // that it wanted to download
 }
 
 type tabs struct {
 	browser browser
 	mu      sync.Mutex
 	open    map[string]*tab
+	first   *cache[[]string] // the lines of pages as they were when they opened, by address
 }
 
 func newTabs() *tabs {
 	allowed := slices.Contains(os.Args, "--allow-private") || slices.Contains([]string{"1", "true"}, os.Getenv("FIRECRAWL_LOCAL_ALLOW_PRIVATE"))
-	return &tabs{browser: browser{allowPrivate: allowed}, open: map[string]*tab{}}
+	return &tabs{browser: browser{allowPrivate: allowed}, open: map[string]*tab{}, first: newCache[[]string](50)}
 }
 
 // closeUnused ends tabs that nobody uses any more, and the browser after the last.
@@ -95,6 +100,9 @@ func (t *tabs) closeUnused() {
 func (t *tabs) drop(id string) {
 	page := t.open[id]
 	delete(t.open, id)
+	if page.context == "" {
+		return // it never opened
+	}
 	page.browser.mu.Lock()
 	delete(page.browser.events, page.session)
 	page.browser.mu.Unlock()
@@ -108,44 +116,51 @@ func (t *tabs) drop(id string) {
 type params map[string]any
 
 // new opens a tab, locked for the caller.
-func (t *tabs) new(ctx context.Context) (string, *tab, error) {
-	chromium, err := t.browser.get(ctx)
-	if err != nil {
-		return "", nil, err
-	}
-	page := &tab{browser: chromium, loading: map[string]bool{}, used: time.Now()}
-	var made struct {
-		Context string `json:"browserContextId"`
-	}
-	if err := chromium.call(ctx, "", "Target.createBrowserContext", params{"disposeOnDetach": true}, &made); err != nil {
-		return "", nil, err
-	}
-	page.context = made.Context
-	_ = chromium.call(ctx, "", "Browser.setDownloadBehavior", params{"behavior": "deny", "browserContextId": page.context, "eventsEnabled": false}, nil)
-	if saved := parseCookies(string(readLogins())); len(saved) > 0 {
-		if err := chromium.call(ctx, "", "Storage.setCookies", params{"cookies": saved, "browserContextId": page.context}, nil); err != nil {
-			log.Printf("the logins can't be used: %v", err)
-		}
-	}
-	var target struct {
-		ID string `json:"targetId"`
-	}
-	if err := chromium.call(ctx, "", "Target.createTarget", params{"url": "about:blank", "browserContextId": page.context}, &target); err != nil {
-		return "", nil, err
-	}
-	if err := page.attach(ctx, target.ID); err != nil {
-		return "", nil, err
-	}
+func (t *tabs) new(ctx context.Context, address string) (string, *tab, error) {
 	id := strings.ToLower(rand.Text()[:10])
+	page := &tab{loading: map[string]string{}, used: time.Now()}
 	page.mu.Lock() // for the caller, so that it isn't closed before it's used
 	for !t.add(id, page) {
 		select {
 		case <-ctx.Done():
-			return "", nil, errTooSlow
+			return "", nil, errors.New("all pages are being used by other agents. Try again in a moment")
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+	err := t.start(ctx, page)
+	if err == nil {
+		err = page.open(ctx, address)
+	}
+	if err != nil {
+		t.mu.Lock()
+		t.drop(id)
+		t.mu.Unlock()
+		return "", nil, err
+	}
 	return id, page, nil
+}
+
+func (t *tabs) start(ctx context.Context, page *tab) error {
+	chromium, err := t.browser.get(ctx)
+	if err != nil {
+		return err
+	}
+	page.browser = chromium
+	var made struct {
+		Context string `json:"browserContextId"`
+	}
+	if err := chromium.call(ctx, "", "Target.createBrowserContext", params{"disposeOnDetach": true}, &made); err != nil {
+		return err
+	}
+	page.context = made.Context
+	_ = chromium.call(ctx, "", "Browser.setDownloadBehavior", params{"behavior": "deny", "browserContextId": page.context, "eventsEnabled": false}, nil)
+	var target struct {
+		ID string `json:"targetId"`
+	}
+	if err := chromium.call(ctx, "", "Target.createTarget", params{"url": "about:blank", "browserContextId": page.context}, &target); err != nil {
+		return err
+	}
+	return page.attach(ctx, target.ID)
 }
 
 // add makes room by closing the page that wasn't used for longest. It returns
@@ -211,6 +226,8 @@ func (p *tab) event(session, method string, data json.RawMessage) {
 		URL      string
 		Error    string `json:"errorText"`
 		Response struct{ Status int }
+		Sent     struct{ URL string } `json:"request"`
+		Canceled bool
 		Name     string `json:"suggestedFilename"`
 	}
 	_ = json.Unmarshal(data, &e)
@@ -220,11 +237,16 @@ func (p *tab) event(session, method string, data json.RawMessage) {
 	case "Network.requestWillBeSent":
 		if e.Type == "Document" && e.Frame == p.target {
 			p.main, p.status, p.failed = e.Request, 0, ""
+			p.missing, p.told = nil, 0
 			clear(p.loading)
 		}
 		// These stay open, and would look like the page is never done.
 		if e.Type != "EventSource" && e.Type != "WebSocket" && e.Type != "Ping" && e.Type != "Media" {
-			p.loading[e.Request] = true
+			host := ""
+			if u, err := url.Parse(e.Sent.URL); err == nil {
+				host = u.Hostname()
+			}
+			p.loading[e.Request] = host
 		}
 	case "Network.responseReceived":
 		if e.Request == p.main {
@@ -233,6 +255,9 @@ func (p *tab) event(session, method string, data json.RawMessage) {
 	case "Network.loadingFailed", "Network.loadingFinished":
 		if e.Request == p.main && method == "Network.loadingFailed" {
 			p.failed = e.Error
+		} else if host := p.loading[e.Request]; e.Error != "" && !e.Canceled && e.Error != "net::ERR_ABORTED" &&
+			slices.Contains([]string{"Script", "Fetch", "XHR"}, e.Type) && !slices.Contains(p.missing, host) {
+			p.missing = append(p.missing, host)
 		}
 		delete(p.loading, e.Request)
 		if len(p.loading) == 0 {
@@ -323,6 +348,11 @@ func (p *tab) open(ctx context.Context, address string) error {
 	if err := checkAddress(address); err != nil {
 		return err
 	}
+	if saved := cookiesFor(address, parseCookies(string(readLogins()))); len(saved) > 0 {
+		if err := p.browser.call(ctx, "", "Storage.setCookies", params{"cookies": saved, "browserContextId": p.context}, nil); err != nil {
+			log.Printf("the logins can't be used: %v", err)
+		}
+	}
 	var result struct {
 		Error string `json:"errorText"`
 	}
@@ -336,6 +366,13 @@ func (p *tab) open(ctx context.Context, address string) error {
 		return fmt.Errorf("%s doesn't open: %s", address, result.Error)
 	}
 	p.settle(ctx)
+	var declined bool
+	if err := p.run(ctx, "decline", nil, &declined); err == nil && declined {
+		p.settle(ctx)
+		p.state.Lock()
+		p.asked = append(p.asked, "The page asked about cookies. The optional ones were declined.")
+		p.state.Unlock()
+	}
 	return nil
 }
 
@@ -375,14 +412,21 @@ func (p *tab) repeat(ctx context.Context, step, wanted string) error {
 // step does one thing on the page. It returns a picture if that was asked for.
 func (p *tab) step(ctx context.Context, step string) ([]byte, error) {
 	verb, rest, _ := strings.Cut(strings.TrimSpace(step), " ")
+	if !strings.EqualFold(verb, "accept") {
+		defer func() { // it was only for this step
+			p.state.Lock()
+			p.accept = false
+			p.state.Unlock()
+		}()
+	}
 	rest = strings.TrimSpace(rest)
 	what, value, _ := strings.Cut(rest, " ")
-	field := []any{what, value, false}
+	field, quoted := []any{what, value, false}, false
 	if strings.HasPrefix(rest, `"`) { // fill "First name" Ada
 		if name, after, ok := strings.Cut(rest[1:], `"`); ok {
 			field = []any{name, strings.TrimSpace(after), true}
-			if verb == "click" {
-				rest = name
+			if strings.EqualFold(verb, "click") {
+				rest, quoted = name, true
 			}
 		}
 	}
@@ -391,16 +435,11 @@ func (p *tab) step(ctx context.Context, step string) ([]byte, error) {
 	}
 	switch strings.ToLower(verb) {
 	case "click":
-		if n, _, ok := strings.Cut(rest, " "); ok { // click 12 Load more
-			if _, err := strconv.Atoi(n); err == nil {
-				rest = n
-			}
-		}
 		var at *struct {
 			X, Y float64
 			File bool
 		}
-		if err := p.run(ctx, "point", []any{rest}, &at); err != nil {
+		if err := p.run(ctx, "point", []any{rest, quoted}, &at); err != nil {
 			return nil, err
 		}
 		if at != nil && at.File {
@@ -432,16 +471,26 @@ func (p *tab) step(ctx context.Context, step string) ([]byte, error) {
 			}
 		}
 	case "select":
-		if err := p.run(ctx, "select", field, nil); err != nil {
+		var wanted *string
+		if err := p.run(ctx, "select", field, &wanted); err != nil {
 			return nil, err
+		}
+		if wanted != nil {
+			if err := p.choose(ctx, *wanted); err != nil {
+				return nil, err
+			}
 		}
 	case "press":
 		if err := p.press(ctx, rest); err != nil {
 			return nil, err
 		}
 	case "scroll":
-		if err := p.run(ctx, "scroll", nil, nil); err != nil {
-			return nil, err
+		for range 40 {
+			var end bool
+			if err := p.run(ctx, "scroll", nil, &end); err != nil || end {
+				break
+			}
+			time.Sleep(150 * time.Millisecond)
 		}
 	case "back":
 		var history struct {
@@ -484,6 +533,37 @@ func (p *tab) step(ctx context.Context, step string) ([]byte, error) {
 	}
 	p.settle(ctx)
 	return nil, p.follow(ctx)
+}
+
+// choose opens a list that the page made itself and picks from it, after typing
+// what it looks for if that's not shown yet.
+func (p *tab) choose(ctx context.Context, wanted string) error {
+	if _, err := p.step(ctx, "click 0"); err != nil {
+		return err
+	}
+	var choices *string
+	if err := p.run(ctx, "choice", []any{wanted}, &choices); err != nil {
+		return err
+	}
+	if choices != nil {
+		if err := p.call(ctx, "Input.insertText", params{"text": wanted}, nil); err != nil {
+			return err
+		}
+		p.settle(ctx)
+		had := *choices
+		if choices = nil; p.run(ctx, "choice", []any{wanted}, &choices) != nil || choices != nil {
+			return fmt.Errorf("it has no choice %q, only %s", wanted, shorten(had, 1000))
+		}
+	}
+	if _, err := p.step(ctx, "click 0"); err != nil {
+		return err
+	}
+	// A list to choose several things from stays open, over the page.
+	if choices = nil; p.run(ctx, "choice", []any{wanted}, &choices) == nil && choices == nil {
+		_ = p.press(ctx, "Escape")
+		p.settle(ctx)
+	}
+	return nil
 }
 
 func (p *tab) press(ctx context.Context, key string) error {
@@ -539,7 +619,41 @@ func (p *tab) follow(ctx context.Context) error {
 	return nil
 }
 
+var (
+	byNumber = regexp.MustCompile(`(?i)^\s*(?:click|fill|type|select) (\d+)\b`)
+	numbered = regexp.MustCompile(`\[(\d+)[ :][^\]]*\]`)
+)
+
+// unknown returns the first of the steps with a number that isn't the same as
+// when an agent last opened this address. Agents often give the address again
+// instead of the ID.
+func (t *tabs) unknown(ctx context.Context, page *tab, address string, steps []string) string {
+	var now struct{ Lines []string }
+	if page.run(ctx, "read", nil, &now) != nil {
+		return ""
+	}
+	before, _ := t.first.get(address)
+	t.first.put(address, now.Lines)
+	label := func(lines []string, n string) string {
+		for _, m := range numbered.FindAllStringSubmatch(strings.Join(lines, "\n"), -1) {
+			if m[1] == n {
+				return m[0]
+			}
+		}
+		return ""
+	}
+	for _, step := range steps {
+		if m := byNumber.FindStringSubmatch(step); m != nil {
+			if is := label(now.Lines, m[1]); is == "" || is != label(before, m[1]) {
+				return step
+			}
+		}
+	}
+	return ""
+}
+
 func (t *tools) browse(ctx context.Context, _ *engine, in browseInput) ([]mcp.Content, error) {
+	start := time.Now()
 	id := strings.TrimSpace(in.Page)
 	opening := strings.ContainsAny(id, ".:/")
 	t.tabs.mu.Lock()
@@ -549,13 +663,13 @@ func (t *tools) browse(ctx context.Context, _ *engine, in browseInput) ([]mcp.Co
 	case opening:
 		err := checkAddress(address(in.Page))
 		if err == nil {
-			id, page, err = t.tabs.new(ctx)
+			id, page, err = t.tabs.new(ctx, address(in.Page))
 		}
 		if err != nil {
 			return nil, err
 		}
 	case page == nil:
-		return nil, fmt.Errorf("there's no open page %q. Pages close after %d minutes without use. Give the address to open it again", in.Page, int(tabTime.Minutes()))
+		return nil, fmt.Errorf("there's no open page %q. Pages close after %d minutes without use, or to make room for others. Give the address to open it again", in.Page, int(tabTime.Minutes()))
 	}
 	if !opening {
 		page.mu.Lock()
@@ -563,25 +677,28 @@ func (t *tools) browse(ctx context.Context, _ *engine, in browseInput) ([]mcp.Co
 	defer page.mu.Unlock()
 	page.used = time.Now()
 
-	if opening {
-		if err := page.open(ctx, address(in.Page)); err != nil {
-			t.tabs.mu.Lock()
-			t.tabs.drop(id)
-			t.tabs.mu.Unlock()
-			return nil, err
-		}
-	}
 	var pictures []mcp.Content
 	problem := ""
+	if opening {
+		if step := t.tabs.unknown(ctx, page, address(in.Page), in.Do); step != "" {
+			problem = fmt.Sprintf("Nothing was done, because the number in %q isn't known to be the right one. The numbers are below. Give the page's ID to use them.", step)
+			in.Do = nil
+		}
+	}
+	steps, cancel := context.WithTimeout(ctx, max(time.Second, stepsTime-time.Since(start)))
+	defer cancel()
 	for i, step := range in.Do {
-		picture, err := page.step(ctx, step)
+		picture, err := page.step(steps, step)
 		if errors.Is(err, errBrowserGone) {
 			return nil, err
+		}
+		if steps.Err() != nil && ctx.Err() == nil {
+			err = errors.New("the time for one call is up. Go on from here in the next one")
 		}
 		if err != nil {
 			problem = fmt.Sprintf("Step %d, %q, didn't work: %v.", i+1, step, err)
 			if left := len(in.Do) - i - 1; left > 0 {
-				problem += fmt.Sprintf(" The %d after it weren't tried.", left)
+				problem += fmt.Sprintf(" Steps left untried: %d.", left)
 			}
 			break
 		}
@@ -605,7 +722,6 @@ func (p *tab) report(ctx context.Context, id string, in browseInput, problem str
 	var now struct {
 		Title, URL string
 		Lines      []string
-		Below      bool
 	}
 	if err := p.run(ctx, "read", nil, &now); err != nil {
 		return "", err
@@ -621,7 +737,10 @@ func (p *tab) report(ctx context.Context, id string, in browseInput, problem str
 	for _, file := range p.files {
 		fmt.Fprintf(&b, "The page offered a file. Read it with read_page if it's a document: %s\n", file)
 	}
-	p.asked, p.files = nil, nil
+	if p.told < len(p.missing) {
+		fmt.Fprintf(&b, "Parts of the page may be missing or not work, because scripts or data couldn't be loaded from %s.\n", strings.Join(p.missing[p.told:], ", "))
+	}
+	p.asked, p.files, p.told = nil, nil, len(p.missing)
 	status := p.status
 	p.state.Unlock()
 	fmt.Fprintf(&b, "page %s: %s\n%s\n", id, now.Title, now.URL)
@@ -648,29 +767,26 @@ func (p *tab) report(ctx context.Context, id string, in browseInput, problem str
 	shown := strings.Join(added, "\n")
 	switch {
 	case in.Find != "":
-		pieces := passages(0, whole)
-		found := format(withoutRepeats(rank(pieces, in.Find, closeEnough)), 1, func(int) string { return "" })
+		found := format(search([]string{whole}, in.Find), 1, func(int) string { return "" })
 		if found == "" {
 			found = fmt.Sprintf("Nothing on the page matches %q.", in.Find)
 		}
 		b.WriteString(strings.TrimSpace(found))
-	case had && in.Offset == 0 && len(shown) < len(whole)*2/3:
+	case had && in.Offset == 0 && len(in.Do) > 0 && len(shown) < len(whole)*2/3:
 		if len(added) == 0 && gone == 0 {
 			b.WriteString("Nothing on the page changed.")
 			break
 		}
-		fmt.Fprintf(&b, "Only this is new. The rest of the page is as you saw it, without %d lines that are gone:\n\n", gone)
+		fmt.Fprintf(&b, "Only this is new. The rest of the page is as before, without %d lines that are gone. For the whole page, call this with only its ID.\n\n", gone)
 		part, next := clip(shown, 0, pageChars)
 		b.WriteString(part)
 		if next > 0 {
-			b.WriteString("\n\n[There's more. Use offset to read the whole page.]")
+			b.WriteString("\n\n[There's more.]")
 		}
 	default:
 		part, next := clip(whole, in.Offset, pageChars)
 		b.WriteString(part)
-		if next > 0 {
-			fmt.Fprintf(&b, "\n\n[%d of %d characters left. Continue with offset %d.]", len(whole)-next, len(whole), next)
-		}
+		b.WriteString(more(whole, next))
 		if strings.TrimSpace(whole) == "" {
 			b.WriteString("The page shows no text. Use look to see it.")
 		}
@@ -714,7 +830,7 @@ func parseCookies(text string) []params {
 		if len(fields) != 7 || strings.HasPrefix(line, "#") {
 			continue
 		}
-		cookie := params{"domain": fields[0], "path": fields[2], "secure": fields[3] == "TRUE", "name": fields[5], "value": fields[6], "httpOnly": httpOnly}
+		cookie := params{"domain": fields[0], "path": fields[2], "secure": fields[3] == "TRUE", "name": fields[5], "value": fields[6], "httpOnly": httpOnly, "sameSite": "Lax"}
 		if fields[1] != "TRUE" { // for this host only
 			delete(cookie, "domain")
 			scheme := "http"
@@ -729,4 +845,27 @@ func parseCookies(text string) []params {
 		cookies = append(cookies, cookie)
 	}
 	return cookies
+}
+
+// cookiesFor keeps the cookies of the site that an agent asks for. Without this
+// and SameSite, any other page could use the account, with a form that sends itself.
+func cookiesFor(address string, cookies []params) []params {
+	asked, err := url.Parse(address)
+	if err != nil {
+		return nil
+	}
+	within := func(host, domain string) bool { return host == domain || strings.HasSuffix(host, "."+domain) }
+	return slices.DeleteFunc(cookies, func(c params) bool {
+		domain, _ := c["domain"].(string)
+		if domain == "" {
+			u, err := url.Parse(c["url"].(string))
+			if err != nil {
+				return true
+			}
+			domain = u.Hostname()
+		}
+		domain = strings.ToLower(strings.TrimPrefix(domain, "."))
+		host := strings.ToLower(asked.Hostname())
+		return !within(host, domain) && !within(domain, host)
+	})
 }

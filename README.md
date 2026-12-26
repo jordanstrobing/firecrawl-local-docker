@@ -45,9 +45,9 @@ Run the command it prints on the device where your agents are. Without Tailscale
 | Tool | |
 | --- | --- |
 | `read_page` | Read a page, PDF or Office document. Long ones come in parts, with an outline of the rest. With `find`, returns only the passages about a question, some keywords or exact text. Leaves out the addresses of pictures and footnotes, which can be half of a page's text. A missing page comes back with the closest real addresses. GitHub, Stack Overflow, npm and posts on X are read through their official APIs, so they aren't blocked. |
-| `browse` | Use a page like a person: click, fill in, choose, scroll, repeat until something appears. The agent gets the page as text, with a number for everything it can use, then only what each step changed. |
+| `browse` | Use a page like a person: click, fill in, choose, scroll, repeat until something appears. The agent gets the page as text, with a number for everything it can use, then only what each step changed. Optional cookies are declined. |
 | `map_site` | List a site's URLs to find the right page. |
-| `search_site` | Look for something on a whole site. Picks the likeliest pages from its sitemap and `llms.txt`, reads a few at a time until one has the answer, and returns the passages about it. |
+| `search_site` | Look for something on a whole site. Picks the likeliest pages from its sitemap and `llms.txt`, reads 20 at most, and returns the passages about it. |
 | `read_library` | Look inside a library's newest release on npm, PyPI, crates.io, Go's module proxy, Maven Central or RubyGems, or any public GitHub repository: its code, documentation and changelog. With `since`, shows what changed after the version you use, even without a changelog. |
 | `search_issues` | Find a problem or error message in a GitHub project's issues: the closest ones, how they ended, and the replies most likely to have the fix. |
 | `screenshot` | See how a page looks. |
@@ -66,15 +66,13 @@ Compared with the official `firecrawl-mcp` 3.47.0 on the same server, in charact
 
 Measured in December 2026 on Claude Code's documentation. The last row counts `firecrawl-mcp`'s two calls, to list the pages and read the right one, against one here. Some agents, Claude Code included, load tool definitions only when they need them, so they save less on the first row.
 
-`read_library` exists because search engines and an agent's memory lag behind releases. An agent (GLM 5.3 Flash) with these tools answered 20 questions about recent releases of 12 libraries: 13 right without it, in 5.0 calls each, and 19 or 20 with it, depending on the run, in 1.2 to 1.6. I took the questions from those releases, and some documentation sites weren't reachable in the test, so expect a smaller gain.
-
-The same agent tried 14 tasks for the newer abilities, such as signing in, paging through results, reading a post on X and finding a PyTorch option: 13 or 14 right, depending on the run, against 7 with the version before them. Six were on small sites I made for this, so real ones will be harder.
+`read_library` exists because search engines and an agent's memory lag behind releases. In a test with GLM 5.3 Flash and 20 questions about recent releases of 12 libraries, it raised the right answers from 13 to 19 or 20, in a third of the calls. The questions were taken from those releases, so expect a smaller gain in daily use.
 
 Firecrawl's [REST API](https://docs.firecrawl.dev/api-reference/v2-introduction) is on the same port, so its SDKs work too, for example `Firecrawl(api_url="http://127.0.0.1:3002", api_key="<token>")` in Python. AI extraction (`json`, `summary`) and the API's browser actions only exist in Firecrawl Cloud; agents have `browse` instead.
 
 ## Sites that block it
 
-Firecrawl Local tells sites what it is, and this image doesn't disguise it. To be blocked less:
+Firecrawl Local tells sites what it is, and this image doesn't disguise it. What should help:
 
 - Run it at home rather than on a cloud server.
 - Leave its description of its browser alone. The gateway keeps it accurate, because sites distrust a browser that claims to be another one.

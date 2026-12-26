@@ -1,8 +1,10 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	"fmt"
 	"net/http"
@@ -37,8 +39,8 @@ func TestIssuesShowHowTheProblemWasSolved(t *testing.T) {
 				{"body":"+1","created_at":"2026-01-02T00:00:00Z","author_association":"NONE","user":{"login":"b"}},
 				{"body":"any news?","created_at":"2026-01-02T00:00:00Z","author_association":"NONE","user":{"login":"c"}},
 				{"body":"Fixed in 2.4.1. Please upgrade.","created_at":"2026-01-03T00:00:00Z","author_association":"MEMBER","user":{"login":"maintainer"}},
-				{"body":"stale","created_at":"2026-01-04T00:00:00Z","author_association":"NONE","user":{"login":"stale[bot]"}},
-				{"body":"thanks","created_at":"2026-01-05T00:00:00Z","author_association":"NONE","user":{"login":"d"}}]`)
+				{"body":"thanks","created_at":"2026-01-05T00:00:00Z","author_association":"NONE","user":{"login":"d"}},
+				{"body":"stale","created_at":"2026-01-06T00:00:00Z","author_association":"NONE","user":{"login":"stale[bot]"}}]`)
 		case strings.Contains(query, " OR ") && strings.Contains(query, "is:issue"):
 			fmt.Fprint(w, `{"items":[
 				{"number":1,"title":"Add dark mode","body":"Please","state":"open","html_url":"https://github.com/a/b/issues/1","created_at":"2026-01-01T00:00:00Z"},
@@ -166,13 +168,128 @@ func TestTheBrowserStaysOnThePublicInternet(t *testing.T) {
 	}
 }
 
+func TestDownloadsOnlyFollowRedirectsToOfficialHosts(t *testing.T) {
+	fakeGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/secret" {
+			t.Error("a redirect to another host was followed")
+			return
+		}
+		_, port, _ := strings.Cut(r.Host, ":")
+		http.Redirect(w, r, "http://localhost:"+port+"/secret", http.StatusFound)
+	})
+	if _, err := download(t.Context(), githubAPI+"/package"); err == nil {
+		t.Error("the download worked")
+	}
+}
+
 func TestLoginsAreOnlyForTheirSites(t *testing.T) {
 	cookies := parseCookies("# Netscape HTTP Cookie File\n\n#HttpOnly_.a.test\tTRUE\t/\tTRUE\t1900000000\tsession\tone\r\nb.test\tFALSE\t/app\tFALSE\t0\tid\ttwo\nnot a cookie\n")
 	want := []params{
-		{"domain": ".a.test", "path": "/", "secure": true, "name": "session", "value": "one", "httpOnly": true, "expires": 1.9e9},
-		{"url": "http://b.test/app", "path": "/app", "secure": false, "name": "id", "value": "two", "httpOnly": false},
+		{"domain": ".a.test", "path": "/", "secure": true, "name": "session", "value": "one", "httpOnly": true, "sameSite": "Lax", "expires": 1.9e9},
+		{"url": "http://b.test/app", "path": "/app", "secure": false, "name": "id", "value": "two", "httpOnly": false, "sameSite": "Lax"},
 	}
 	if fmt.Sprint(cookies) != fmt.Sprint(want) {
 		t.Errorf("got  %v\nwant %v", cookies, want)
+	}
+	for address, names := range map[string][]string{
+		"https://a.test/": {"session"}, "https://app.a.test/x": {"session"}, "http://b.test:8080/": {"id"},
+		"https://evila.test/": nil, "https://a.test.evil.test/": nil, "https://evil.test/?a.test": nil,
+	} {
+		var got []string
+		for _, c := range cookiesFor(address, slices.Clone(cookies)) {
+			got = append(got, c["name"].(string))
+		}
+		if !slices.Equal(got, names) {
+			t.Errorf("%s gets %v, not %v", address, got, names)
+		}
+	}
+}
+
+// A long thread is mostly people who have the same problem. Who solved it can
+// be anyone.
+func TestTelling(t *testing.T) {
+	say := func(login, role, body string, up int) comment {
+		c := comment{Body: body, Author: role}
+		c.User.Login, c.Votes.Up = login, up
+		return c
+	}
+	thread := []comment{
+		say("stale[bot]", "NONE", "This was closed as resolved, because nothing happened. Reopen it if it isn't fixed.", 0),
+		say("ann", "NONE", "Same problem here, any fix or workaround for this?\n```\nError: socket hang up\n    at connResetException (node:internal/errors:720:14)\n```", 12),
+		say("max", "MEMBER", "Can you share a small repository that shows it?", 0),
+		say("bob", "NONE", "Setting `keepAliveTimeout: 0` on the agent made it go away for me:\n```js\nnew Agent({ keepAliveTimeout: 0 })\n```", 87),
+		say("cat", "NONE", "> Setting keepAliveTimeout fixed it, that's the solution and workaround\n\nThat didn't work for me.", 0),
+		say("dan", "NONE", "+1", 0),
+		say("max", "MEMBER", "Root cause found: the pool reuses a socket that the server has closed. Fixed by #4120, which is released in 7.2.1.", 30),
+		say("eve", "NONE", "Thanks!", 1),
+		say("fay", "NONE", "I still get this in 7.2.0, when will it be released?", 2),
+	}
+	var who []string
+	for _, c := range telling(thread) {
+		who = append(who, c.User.Login)
+	}
+	if len(who) != 3 || who[0] != "bob" && who[1] != "bob" || !slices.Contains(who, "max") {
+		t.Errorf("picked %v", who)
+	}
+	if got := telling(thread); !strings.Contains(got[len(got)-1].Body, "7.2.1") && !strings.Contains(got[len(got)-2].Body, "7.2.1") {
+		t.Errorf("the maintainer's answer is missing")
+	}
+}
+
+func TestReadingALibraryFromStartToFinish(t *testing.T) {
+	pack := func(files map[string]string) []byte {
+		var out bytes.Buffer
+		zipped := gzip.NewWriter(&out)
+		archive := tar.NewWriter(zipped)
+		for name, content := range files {
+			_ = archive.WriteHeader(&tar.Header{Name: "b-1/" + name, Size: int64(len(content)), Mode: 0o644})
+			_, _ = archive.Write([]byte(content))
+		}
+		archive.Close()
+		zipped.Close()
+		return out.Bytes()
+	}
+	client := "class Client {\n  // Sends one request.\n  send(request) {}\n%s}\n"
+	reader := fakeGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a/b/tar.gz/v1.0.0":
+			_, _ = w.Write(pack(map[string]string{"README.md": "# B\n\nA client.", "src/client.js": fmt.Sprintf(client, "")}))
+		case "/a/b/tar.gz/v2.0.0", "/a/b/tar.gz/HEAD":
+			_, _ = w.Write(pack(map[string]string{"README.md": "# B\n\nA client.", "src/client.js": fmt.Sprintf(client, "  retryBudget = 3;\n")}))
+		case "/repos/a/b/releases":
+			fmt.Fprint(w, `[{"tag_name":"v2.0.0","body":"Adds a retry budget","published_at":"2026-12-01T00:00:00Z"},{"tag_name":"v1.0.0","body":"First","published_at":"2026-01-01T00:00:00Z"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	for _, test := range []struct {
+		ask     libraryInput
+		want    []string
+		without string
+	}{
+		{libraryInput{}, []string{"A client.", "src/client.js"}, ""},
+		{libraryInput{Find: "retryBudget"}, []string{"src/client.js", "retryBudget = 3"}, "A client."},
+		{libraryInput{File: "src/client.js", Version: "v1.0.0"}, []string{"send(request)"}, "retryBudget"},
+		{libraryInput{File: "src"}, []string{"client.js"}, "README"},
+		{libraryInput{Since: "v1.0.0", Version: "v2.0.0"}, []string{"Adds a retry budget", "+   retryBudget = 3"}, ""},
+	} {
+		test.ask.Registry, test.ask.Name = "github", "a/b"
+		result, err := reader.readLibrary(t.Context(), nil, test.ask)
+		if err != nil {
+			t.Errorf("%+v: %v", test.ask, err)
+			continue
+		}
+		got := result[0].(*mcp.TextContent).Text
+		for _, want := range test.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%+v: %q is missing in\n%s", test.ask, want, got)
+			}
+		}
+		if test.without != "" && strings.Contains(got, test.without) {
+			t.Errorf("%+v: %q is in\n%s", test.ask, test.without, got)
+		}
+	}
+	if _, err := reader.readLibrary(t.Context(), nil, libraryInput{Registry: "github", Name: "a/b", File: "src/cleint.js"}); err == nil || !strings.Contains(err.Error(), "src/client.js") {
+		t.Errorf("a wrong file name gives %v", err)
 	}
 }

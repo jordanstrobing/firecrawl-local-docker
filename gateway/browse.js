@@ -1,6 +1,6 @@
 // Runs in a world of its own inside a page: the page's scripts can't see or
 // change it. It describes the page as a person would see it, with a number for
-// everything they could use. Text that is hidden is left out, since that is
+// everything they could use. Most hidden text is left out, since that is
 // where pages put instructions for agents.
 (() => {
   const numbers = new WeakMap(), elements = new Map();
@@ -15,18 +15,23 @@
 
   const seen = element => {
     if (element.closest('[aria-hidden="true"]') && !element.matches('input, select, textarea')) return false;
+    const style = getComputedStyle(element);
+    if (/^inset\((50|100)%|^circle\(0/.test(style.clipPath) || /^rect\((0px, 0px, 0px, 0px|1px, 1px, 1px, 1px)\)$/.test(style.clip) || parseFloat(style.textIndent) < -500 || parseFloat(style.opacity) < 0.1) return false;
     if (!element.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true })) return false;
     const box = element.getBoundingClientRect();
-    if (box.right + scrollX < 0 || box.bottom + scrollY < 0) return false; // moved off the page
-    const style = getComputedStyle(element);
+    if (box.right + scrollX < 0 || box.bottom + scrollY < 0 || box.left + scrollX > Math.max(document.documentElement.scrollWidth, innerWidth)) return false; // moved off the page
+    if (style.transform !== 'none' && !box.width && !box.height) return false;
     return !(style.overflow !== 'visible' && (box.width <= 1 || box.height <= 1)) && parseFloat(style.fontSize) >= 2;
   };
+
+  // Links to another place on the same page are no use: all of it is shown.
+  const toHere = link => /^#[^/!]/.test(link.getAttribute('href')) && !link.hasAttribute('onclick') && !link.hasAttribute('aria-expanded') && !link.hasAttribute('aria-controls');
 
   const kind = element => {
     const role = element.getAttribute('role');
     if (roles.has(role)) return role;
     switch (element.tagName) {
-      case 'A': return element.hasAttribute('href') ? 'link' : '';
+      case 'A': return !element.hasAttribute('href') || toHere(element) ? '' : 'link';
       case 'BUTTON': case 'SUMMARY': return 'button';
       case 'SELECT': return 'choices';
       case 'TEXTAREA': return 'text field';
@@ -66,11 +71,18 @@
     if (element.required) states.push('required');
     if (element.matches(':invalid') && element.validationMessage && element.value) states.push('invalid: ' + element.validationMessage);
     let label = name(element);
+    // What a person reads there can be something else than what it says to be.
+    const shows = /button|menuitem|tab$|option/.test(type) ? short(tidy(element.innerText), 60) : '';
+    const plain = text => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    if (plain(shows) && !plain(label).includes(plain(shows)) && !plain(shows).includes(plain(label))) label = `${short(label)}, reads "${shows}"`;
     if (type === 'link') return `[${n}: ${short(label, 200) || new URL(element.href, location).pathname}]`;
     let line = `[${n} ${[type, ...states].join(', ')}: ${short(label)}`;
     if (type === 'choices') line += ' = ' + [...element.selectedOptions].map(o => tidy(o.text)).join(', ') + ' (of ' + short([...element.options].map(o => tidy(o.text)).join(' | '), 400) + ')';
     else if (element.type === 'password') line += element.value ? ' = (filled in)' : '';
-    else if (/field$/.test(type)) line += ' = ' + JSON.stringify(short(element.value ?? tidy(element.innerText), 200));
+    else if (isField(element)) {
+      const value = element.matches('input, textarea') ? element.value : tidy(element.innerText);
+      if (type !== 'combobox' || value !== label) line += ' = ' + JSON.stringify(short(value, 200));
+    }
     return line + ']';
   };
 
@@ -128,8 +140,7 @@
     if (dialog) { lines.push('(A dialog is open. It covers the page.)'); visit(dialog); end(); }
     else if (document.body) visit(document.body);
     end();
-    const below = document.documentElement.scrollHeight - innerHeight - scrollY;
-    return { title: document.title, url: location.href, lines, below: below > 200 };
+    return { title: document.title, url: location.href, lines };
   };
 
   // Every element, also in the parts and frames that pages keep apart.
@@ -153,11 +164,12 @@
     return called ? [called, text.slice(called.length).trim()] : [what, value];
   };
 
-  const find = (what, usable = kind) => {
-    if (/^\d+$/.test(what)) {
-      const element = elements.get(+what)?.deref();
-      if (!element?.isConnected) throw new Error(`there is no ${what} on the page. The numbers are below`);
-      return element;
+  const find = (what, usable = kind, quoted = false) => {
+    const [, number, label] = !quoted && /^\[?(\d+)\b[\]:]?\s*(.*)$/.exec(what) || [];
+    if (number) { // click 12 Load more
+      const element = elements.get(+number)?.deref();
+      if (label ? element?.isConnected && describe(element).toLowerCase().includes(tidy(label.replace(/["\]]/g, '')).toLowerCase()) : element?.isConnected) return element;
+      if (!label) throw new Error(`there is no ${number} on the page. The numbers are below`);
     }
     const wanted = tidy(what).toLowerCase();
     const all = [...everything()].filter(e => usable(e) && (seen(e) || e.labels?.length)).map(e => [e, name(e).toLowerCase()]);
@@ -166,12 +178,21 @@
     return match[0];
   };
 
+  const aboutCookies = element => {
+    for (let n = 0; element && n < 8; n++, element = element.parentElement || element.getRootNode().host) {
+      const text = element.innerText || '';
+      if (text.length > 3000) return false;
+      if (/cookie|consent/i.test(text)) return true;
+    }
+    return false;
+  };
+
   globalThis.browse = {
     read,
     quiet: () => performance.now() - changed,
     // Where to click, or what is in the way.
-    point: what => {
-      let element = find(what);
+    point: (what, quoted) => {
+      let element = find(what, kind, quoted);
       if (element.disabled) throw new Error(`"${name(element)}" is disabled`);
       element.scrollIntoView({ block: 'center', behavior: 'instant' });
       let box = [...element.getClientRects()].find(r => r.width > 1 && r.height > 1);
@@ -192,8 +213,8 @@
     // Gets a field ready to type in. Returns what to type, or null if it's done.
     focus: (what, value, exact) => {
       if (!exact) [what, value] = split(what, value);
-      const element = find(what, isField);
-      if (element.tagName === 'SELECT') { browse.select(what, value, true); return null; }
+      const element = find(what, isField, exact);
+      if (element.tagName === 'SELECT') { browse.select(what, value, exact); return null; }
       if (element.disabled || element.readOnly) throw new Error(`"${name(element)}" can't be changed`);
       element.scrollIntoView({ block: 'center', behavior: 'instant' });
       if (element.matches('input[type=date], input[type=time], input[type=month], input[type=week], input[type=datetime-local], input[type=color], input[type=range]')) {
@@ -211,20 +232,45 @@
       if (element.select) element.select(); else getSelection().selectAllChildren(element);
       return value;
     },
+    // Returns null if it's done. Otherwise the list is the page's own: 0 is then
+    // the element that opens it, and what to choose there comes back.
     select: (what, value, exact) => {
       if (!exact) [what, value] = split(what, value);
-      const element = find(what, isField);
-      if (element.tagName !== 'SELECT') throw new Error(`"${name(element)}" isn't a list of choices. Click it, then click the choice`);
+      const element = find(what, isField, exact);
+      if (element.tagName !== 'SELECT') {
+        if (!/combobox|choices/.test(kind(element))) throw new Error(`"${name(element)}" isn't a list of choices`);
+        elements.set(0, new WeakRef(element));
+        return value;
+      }
       const wanted = tidy(value).toLowerCase(), options = [...element.options];
       const option = options.find(o => tidy(o.text).toLowerCase() === wanted) || options.find(o => o.value.toLowerCase() === wanted) || options.find(o => tidy(o.text).toLowerCase().includes(wanted));
       if (!option) throw new Error(`it has no choice "${value}", only ${short(options.map(o => tidy(o.text)).join(' | '), 1000)}`);
       element.focus(); element.value = option.value; option.selected = true;
       element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true }));
+      return null;
     },
+    // Makes a choice of an open list 0, or returns the choices it has.
+    choice: value => {
+      const wanted = tidy(value).toLowerCase(), open = [...everything()].filter(e => e.matches('[role=option], [role=menuitem], [role=menuitemradio], [role=treeitem]') && seen(e));
+      const text = e => tidy(e.innerText || e.getAttribute('aria-label') || '').toLowerCase();
+      const match = open.find(e => text(e) === wanted) || open.find(e => text(e).startsWith(wanted)) || open.find(e => text(e).includes(wanted));
+      if (!match) return open.map(text).join(' | ') || 'none';
+      elements.set(0, new WeakRef(match));
+      return null;
+    },
+    // Goes one screen further, since much only loads once it's in view.
+    // Returns whether that was the end.
     scroll: () => {
       let target = document.scrollingElement;
       if (target.scrollHeight <= innerHeight + 10) for (const e of document.querySelectorAll('*')) if (e.scrollHeight > e.clientHeight + 100 && e.clientHeight > innerHeight / 2 && /auto|scroll/.test(getComputedStyle(e).overflowY)) target = e;
-      target.scrollTo({ top: target.scrollHeight, behavior: 'instant' });
+      target.scrollBy({ top: target.clientHeight * 0.9, behavior: 'instant' });
+      return target.scrollTop + target.clientHeight >= target.scrollHeight - 2;
+    },
+    // Says no to optional cookies, if a banner has a button for that.
+    decline: () => {
+      const no = [...everything()].find(e => /^(reject|decline|refuse|deny|disagree)\b|\b(necessary|essential|required)( cookies)? only\b|\bonly (the )?(strictly )?(necessary|essential|required)\b|^continue without/i.test(kind(e) && name(e)) && seen(e) && aboutCookies(e));
+      no?.click();
+      return Boolean(no);
     },
   };
 })()

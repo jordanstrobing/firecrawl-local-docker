@@ -95,6 +95,14 @@ func clip(text string, offset, size int) (part string, next int) {
 	return text[offset:end], end
 }
 
+// more says how to read the rest of a text that was cut at next.
+func more(text string, next int) string {
+	if next == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n\n[%d of %d characters left. Continue with offset %d.]", len(text)-next, len(text), next)
+}
+
 // runeStart moves i back to the start of the character it falls in.
 func runeStart(text string, i int) int {
 	for i > 0 && i < len(text) && !utf8.RuneStart(text[i]) {
@@ -212,3 +220,28 @@ func sectionOf(start string, urls []string) string {
 	}
 	return u.String()
 }
+
+// emptySections are the headings with nothing below them, which usually means
+// that a browser only loads what's there once it's scrolled to.
+func emptySections(text string) []string {
+	found := headings(text, 0)
+	level := func(heading string) int { return len(heading) - len(strings.TrimLeft(heading, "#")) }
+	var empty []string
+	for i, h := range found {
+		end := len(text)
+		if i+1 < len(found) {
+			end = found[i+1].offset
+			if level(found[i+1].text) > level(h.text) {
+				continue
+			}
+		}
+		title, below, _ := strings.Cut(text[h.offset:end], "\n")
+		title = strings.TrimSpace(linked.ReplaceAllString(strings.TrimLeft(title, "#"), "$1"))
+		if strings.TrimSpace(below) == "" && title != "" && len(title) < 80 {
+			empty = append(empty, title)
+		}
+	}
+	return empty
+}
+
+var linked = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)

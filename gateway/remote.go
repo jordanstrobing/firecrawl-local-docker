@@ -1,8 +1,6 @@
 package main
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -106,19 +104,4 @@ func (f *remoteFile) ReadAt(p []byte, at int64) (int, error) {
 		at += int64(n)
 	}
 	return done, nil
-}
-
-// inGem returns the archive with a gem's files, which is inside another.
-func inGem(gem []byte) []byte {
-	outer := tar.NewReader(bytes.NewReader(gem))
-	for {
-		header, err := outer.Next()
-		if err != nil {
-			return nil
-		}
-		if header.Name == "data.tar.gz" {
-			inner, _ := io.ReadAll(io.LimitReader(outer, maxArchive))
-			return inner
-		}
-	}
 }

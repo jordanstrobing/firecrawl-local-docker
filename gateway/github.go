@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"net/http"
 	"net/url"
 	"os"
@@ -48,6 +49,12 @@ type comment struct {
 	Created time.Time `json:"created_at"`
 	Author  string    `json:"author_association"`
 	User    struct{ Login string }
+	Votes   struct {
+		Up     int `json:"+1"`
+		Down   int `json:"-1"`
+		Heart  int
+		Hooray int
+	} `json:"reactions"`
 }
 
 // status is how an issue ended, if it did.
@@ -78,10 +85,16 @@ func (c *comment) maintainer() bool {
 	return slices.Contains([]string{"OWNER", "MEMBER", "COLLABORATOR"}, c.Author)
 }
 
-func comments(ctx context.Context, repo string, number int) ([]comment, error) {
-	var all []comment
-	err := fetchJSON(ctx, fmt.Sprintf("%s/repos/%s/issues/%d/comments?per_page=100", githubAPI, repo, number), &all)
-	return all, err
+// comments returns an issue's comments. Of more than 200 it's the first and the
+// last ones: how it ended is at the end.
+func (i *issue) comments(ctx context.Context, repo string) ([]comment, error) {
+	address := fmt.Sprintf("%s/repos/%s/issues/%d/comments?per_page=100", githubAPI, repo, i.Number)
+	var all, last []comment
+	err := fetchJSON(ctx, address, &all)
+	if err == nil && i.Comments > 100 {
+		err = fetchJSON(ctx, fmt.Sprintf("%s&page=%d", address, (i.Comments+99)/100), &last)
+	}
+	return append(all, last...), err
 }
 
 // thread is an issue or pull request as a page.
@@ -96,7 +109,7 @@ func thread(ctx context.Context, repo string, number int) (string, error) {
 		fmt.Fprintf(&b, "\nIts changes: https://github.com/%s/pull/%d.diff\n", repo, number)
 	}
 	if i.Comments > 0 {
-		replies, err := comments(ctx, repo, number)
+		replies, err := i.comments(ctx, repo)
 		if err != nil {
 			return "", err
 		}
@@ -104,7 +117,7 @@ func thread(ctx context.Context, repo string, number int) (string, error) {
 			fmt.Fprintf(&b, "\n## %s\n\n%s\n", c.heading(), nested(tidyPost(c.Body)))
 		}
 		if i.Comments > len(replies) {
-			fmt.Fprintf(&b, "\n(The first %d of %d comments.)\n", len(replies), i.Comments)
+			fmt.Fprintf(&b, "\n(%d of %d comments: the first 100 and the last ones.)\n", len(replies), i.Comments)
 		}
 	}
 	return b.String(), nil
@@ -189,12 +202,16 @@ func (t *tools) searchIssues(ctx context.Context, _ *engine, in issuesInput) ([]
 		if i.Comments == 0 {
 			continue
 		}
-		replies, err := comments(ctx, repo, i.Number)
+		replies, err := i.comments(ctx, repo)
 		if err != nil {
 			fmt.Fprintf(&b, "(%d comments, not shown: %v)\n\n", i.Comments, err)
 			continue
 		}
-		for _, c := range telling(replies, in.Find) {
+		solved := telling(replies)
+		if len(solved) == 0 {
+			fmt.Fprintf(&b, "(%d comments, but none seems to solve it.)\n\n", i.Comments)
+		}
+		for _, c := range solved {
 			fmt.Fprintf(&b, "%s:\n%s\n\n", c.heading(), shorten(tidyPost(c.Body), 900))
 		}
 	}
@@ -245,28 +262,40 @@ func tidyPost(body string) string {
 
 var fixes = regexp.MustCompile(`(?i)\b(fix(ed|es)?|resolved?|solved?|solution|workaround|work around|released?|merged|upgrad(e|ing)|updat(e|ing) to|worked|works now|instead|root cause|caused by|duplicate of)\b`)
 
+// unsolved is what comments say that ask for a fix instead of giving one.
+var unsolved = regexp.MustCompile(`(?i)\b(any (updates?|news|fix|solution|workaround|progress|chance)|same (issue|problem|error|here)|me too|still (happen|see|get|hav|broken|not|an issue)|not (yet )?(been )?(fixed|resolved|solved)|(didn't|doesn't|did not|does not) (work|help|fix|solve))`)
+
+var quoted = regexp.MustCompile(`(?m)^>.*$`)
+
 // telling picks the comments most likely to say how a problem was solved.
-func telling(replies []comment, query string) []comment {
+func telling(replies []comment) []comment {
 	type scored struct {
 		at    int
 		score int
 	}
 	var all []scored
 	for n, c := range replies {
-		if strings.HasSuffix(c.User.Login, "[bot]") || strings.TrimSpace(c.Body) == "" {
+		said := quoted.ReplaceAllString(tidyPost(c.Body), "")
+		if strings.HasSuffix(c.User.Login, "[bot]") || strings.TrimSpace(said) == "" {
 			continue
 		}
-		s := scored{n, min(len(fixes.FindAllString(c.Body, -1)), 3)}
+		s := scored{n, min(len(fixes.FindAllString(said, -1)), 3)}
+		s.score += min(bits.Len(uint(max(0, c.Votes.Up+c.Votes.Heart+c.Votes.Hooray-c.Votes.Down))), 5)
+		if unsolved.MatchString(said) {
+			s.score -= 3
+		}
 		if c.maintainer() {
 			s.score += 2
 		}
-		if n == len(replies)-1 {
+		if n == len(replies)-1 && len(said) > 40 {
 			s.score++
 		}
-		if strings.Contains(c.Body, "```") {
+		if strings.Contains(said, "```") {
 			s.score++
 		}
-		all = append(all, s)
+		if s.score > 0 {
+			all = append(all, s)
+		}
 	}
 	slices.SortStableFunc(all, func(a, b scored) int { return cmp.Compare(b.score, a.score) })
 	all = all[:min(len(all), 3)]

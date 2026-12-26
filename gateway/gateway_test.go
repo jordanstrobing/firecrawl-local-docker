@@ -442,3 +442,44 @@ func TestLibraryVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptySections(t *testing.T) {
+	page := "# Title\n## Syntax\ntext\n## Parent\n### Child\ntext\n## [Browser compatibility](https://a.example/#b)\n\n## See also\n- x\n"
+	if got := emptySections(page); len(got) != 1 || got[0] != "Browser compatibility" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestOtherDevicesNeedAToken(t *testing.T) {
+	for _, test := range []struct {
+		args  []string
+		token string
+		ok    bool
+	}{
+		{[]string{"--host", "0.0.0.0"}, "", false},
+		{[]string{"--host=192.168.1.5"}, "", false},
+		{[]string{"--host", "::"}, "", false},
+		{[]string{"--host", "0.0.0.0", "--token="}, "", false},
+		{[]string{"--host", "0.0.0.0", "--token", "secret"}, "", true},
+		{[]string{"--host", "0.0.0.0"}, "secret", true},
+		{nil, "", true},
+		{[]string{"--host", "::1"}, "", true},
+	} {
+		t.Setenv("FIRECRAWL_LOCAL_TOKEN", test.token)
+		listen, engine, err := splitArgs(test.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkToken(listen, engine); (err == nil) != test.ok {
+			t.Errorf("%v with token %q: %v", test.args, test.token, err)
+		}
+	}
+}
+
+func TestSiteSearchFollowsLinksWithoutASitemap(t *testing.T) {
+	d := &document{Markdown: "[a](/docs/library/index.html#top) [b](subprocess.html) ![p](x.png) [c](https://other.test/)"}
+	d.Metadata.URL = "https://a.test/docs/"
+	if got := d.links(); !slices.Equal(got, []string{"https://a.test/docs/library/index.html", "https://a.test/docs/subprocess.html"}) {
+		t.Errorf("got %q", got)
+	}
+}

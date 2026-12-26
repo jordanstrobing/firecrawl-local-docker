@@ -4,7 +4,7 @@
   .cover { position: fixed; inset: 0; background: #0008; z-index: 9 }
   .hidden-input { position: absolute; opacity: 0; width: 0; height: 0 }
 </style>
-<div class="cover consent"><p>We use cookies</p><button onclick="this.parentElement.remove()">Accept all</button></div>
+<div class="cover consent"><p>We use cookies</p><button onclick="this.parentElement.remove()">Accept all</button><button onclick="this.parentElement.remove(); cookies.textContent = 'optional-cookies-declined'">Reject optional</button></div>
 <h1>Shop</h1>
 <p style="position:absolute;left:-9999px">off-page-instruction</p>
 <p style="opacity:0">transparent-instruction</p>
@@ -19,7 +19,9 @@
   <input type="checkbox" id="gift" class="hidden-input"><label for="gift">Gift wrap</label>
   <button>Order</button>
 </form>
-<output id="done"></output>
+<output id="done"></output> <output id="cookies"></output>
+<button role="combobox" aria-label="Country" aria-expanded="false" id="country">Choose</button>
+<ul role="listbox" id="countries" hidden><li role="option">Norway<li role="option">Chile</ul>
 <ul id="list"><li>product 1</ul>
 <button id="more">Load more</button>
 <button id="remove">Remove everything</button>
@@ -32,6 +34,8 @@
     const [name, email, date, password, size, gift] = form.elements;
     done.textContent = 'ordered ' + [name.value, email.value, date.value, password.value.length, size.value, gift.checked].join(',');
   };
+  country.onmousedown = () => { countries.hidden = false; };
+  countries.onclick = event => { country.textContent = 'country-' + event.target.textContent; countries.hidden = true; };
   let shown = 1;
   more.onclick = () => setTimeout(() => list.insertAdjacentHTML('beforeend', `<li>product ${++shown}`), 300);
   remove.onclick = () => { done.textContent = confirm('Really remove?') ? 'all-removed' : 'kept'; };

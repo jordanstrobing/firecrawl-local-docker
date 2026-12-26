@@ -36,7 +36,6 @@ type document struct {
 	buttons    []string // that may show more
 	start      int      // where the address points to in it
 	Metadata   struct {
-		Title      string `json:"title"`
 		SourceURL  string `json:"sourceURL"`
 		URL        string `json:"url"`
 		StatusCode int    `json:"statusCode"`

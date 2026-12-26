@@ -149,7 +149,7 @@ func text(s string) []mcp.Content { return []mcp.Content{&mcp.TextContent{Text: 
 func (in readInput) options() map[string]any {
 	options := map[string]any{
 		"url":             address(in.URL),
-		"formats":         []string{"markdown", "rawHtml"},
+		"formats":         []string{"markdown"},
 		"onlyMainContent": !in.Everything,
 		// Button labels end up inside the text, such as "Copy" glued to the
 		// first line of a code block.
@@ -164,7 +164,9 @@ func (in readInput) options() map[string]any {
 func (t *tools) readPage(ctx context.Context, e *engine, in readInput) ([]mcp.Content, error) {
 	// Only a continued read may use the cache: offsets have to point into the
 	// same text, but a new read should see the page as it is now.
-	key := fmt.Sprint(in.options())
+	options := in.options()
+	key := fmt.Sprint(options)
+	options["formats"] = []string{"markdown", "rawHtml"} // for its buttons
 	var doc *document
 	if in.Offset > 0 {
 		doc, _ = t.pages.get(key)
@@ -184,7 +186,7 @@ func (t *tools) readPage(ctx context.Context, e *engine, in readInput) ([]mcp.Co
 	}
 	if doc == nil {
 		var err error
-		if doc, err = e.scrapePatiently(ctx, in.options()); err != nil {
+		if doc, err = e.scrapePatiently(ctx, options); err != nil {
 			return nil, err
 		}
 		t.pages.put(key, doc)
@@ -244,6 +246,9 @@ func describe(doc *document, problem string) string {
 	}
 	if doc.Warning != "" {
 		line += "\nWarning: " + doc.Warning
+	}
+	if empty := emptySections(doc.Markdown); problem == "" && doc.Metadata.PDFPages == 0 && len(empty) > 0 && len(empty) <= 5 {
+		line += "\nNothing was loaded under: " + strings.Join(empty, ", ") + `. If you need that, use browse on this page with do: ["scroll"].`
 	}
 	if doc.Metadata.PDFPages > 0 && strings.Contains(doc.Markdown, "|---|") {
 		// https://github.com/firecrawl/firecrawl/issues/5860

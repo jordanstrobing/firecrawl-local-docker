@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -382,5 +384,61 @@ func TestPagesStillLoadingGetMoreTime(t *testing.T) {
 	}
 	if answer, _ := read(t, session, map[string]any{"url": "https://a.test/"}); !strings.Contains(answer, "took a while") {
 		t.Errorf("got %q", answer)
+	}
+}
+
+func TestLibraryShowsWhatChangedBetweenVersions(t *testing.T) {
+	releases := map[string]map[string]string{
+		"/1.tgz": {
+			"pkg-1/CHANGELOG.md":   "# Changes\n\n## 1.0\n\nFirst release.\n",
+			"pkg-1/pkg/client.py":  "import os\n\n\nclass Client:\n    def get(self, url):\n        return self.send(url)\n\n    def stop(self):\n        pass\n",
+			"pkg-1/tests/check.py": "assert True\n",
+		},
+		"/2.tgz": {
+			"pkg-2/CHANGELOG.md":   "# Changes\n\n## 2.0\n\nAdded a time limit.\n\n## 1.0\n\nFirst release.\n",
+			"pkg-2/pkg/client.py":  "import os\n\n\nclass Client:\n    def get(self, url, timeout=5):\n        return self.send(url)\n\n    def stop(self):\n        pass\n",
+			"pkg-2/tests/check.py": "assert False\n",
+		},
+	}
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		zipped := gzip.NewWriter(w)
+		archive := tar.NewWriter(zipped)
+		for name, content := range releases[r.URL.Path] {
+			_ = archive.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))})
+			_, _ = archive.Write([]byte(content))
+		}
+		_ = archive.Close()
+		_ = zipped.Close()
+	}))
+	defer registry.Close()
+	registryHosts = append(registryHosts, "127.0.0.1")
+	reader := &tools{packages: newCache[*contents](3)}
+	before, err := reader.unpack(t.Context(), registry.URL+"/1.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := reader.unpack(t.Context(), registry.URL+"/2.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range changes(before.files, after.files) {
+		got = append(got, fmt.Sprintf("%s [%s]\n%s", after.files[p.page].path, p.section, p.text))
+	}
+	want := []string{
+		"CHANGELOG.md [Changes > 2.0]\nAdded a time limit.",
+		"pkg/client.py [class Client:]\n  class Client:\n-     def get(self, url):\n+     def get(self, url, timeout=5):",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestLibraryVersions(t *testing.T) {
+	lib := &library{latest: "2.10.0", releases: map[string]release{"1.9": {}, "2.0.0": {}, "2.0.1": {}, "2.10.0": {}, "2.11.0rc1": {}, "3.0.0-beta.1": {}}}
+	for asked, want := range map[string]string{"2": "2.0.0", "2.0": "2.0.0", "2.0.1": "2.0.1", "2.5": "2.10.0", "1.9.0": "1.9", "3.0.0-beta.1": "3.0.0-beta.1", "9": ""} {
+		if got, err := lib.closest(asked); got != want || (err != nil) != (want == "") {
+			t.Errorf("%s means %q (%v), want %q", asked, got, err, want)
+		}
 	}
 }

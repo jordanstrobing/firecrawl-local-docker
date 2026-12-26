@@ -6,7 +6,7 @@ Lets AI agents like Claude Code and Codex read the web through your own hardware
 
 [Firecrawl Local](https://docs.firecrawl.dev/quickstarts/firecrawl-local) is Firecrawl's open-source scraper: it turns web pages, PDFs and Office documents into clean markdown. This project puts it in a locked-down Docker image for `amd64` and `arm64`, with a headless Chromium for JavaScript pages and an [MCP](https://modelcontextprotocol.io) server that agents connect to directly. Thanks to the Firecrawl team for open-sourcing it.
 
-- **Private.** Pages go from the website to your server to your agent. No account and no credits.
+- **Private.** Pages go from the website to your server to your agent, and libraries come straight from their registries. No account and no credits.
 - **Small answers.** Agents ask a long page or a whole site a question and get the passages about it, not all of the text.
 - **One command to connect.** Nothing to install where your agents run.
 - **Recovers by itself.** If Chromium or Firecrawl Local gets stuck, it's restarted.
@@ -46,6 +46,7 @@ Run the command it prints on the device where your agents are. Without Tailscale
 | `read_page` | Read a page, PDF or Office document. Long ones come in parts, with an outline of the rest. With `find`, returns only the passages about a question, some keywords or exact text. Leaves out the addresses of pictures and footnotes, which can be half of a page's text. A missing page comes back with the closest real addresses. |
 | `map_site` | List a site's URLs to find the right page. |
 | `search_site` | Look for something on a whole site. Picks the likeliest pages from its sitemap and `llms.txt`, reads a few at a time until one has the answer, and returns the passages about it. |
+| `read_library` | Look inside a library's newest release on npm, PyPI, crates.io or Go's module proxy: its code, documentation and changelog. With `since`, shows what changed after the version you use, even without a changelog. |
 | `screenshot` | See how a page looks. |
 | `search_web` | Search the web, or Firecrawl's indexes of code, research, US law and PDFs. Only there if you turn on `FIRECRAWL_CLOUD`; agents usually have their own search. |
 
@@ -55,12 +56,14 @@ Compared with the official `firecrawl-mcp` 3.47.0 on the same server, in charact
 
 | | `firecrawl-mcp` | This server |
 | --- | ---: | ---: |
-| Tool definitions | 177,836 | 3,226 |
+| Tool definitions | 177,836 | 4,359 |
 | Find a setting in a long page, with the text around it | 206,626 | 4,957 |
 | Find the pages about a topic | 3,523 | 238 |
 | Find a setting without knowing the page | 210,149 | 4,621 |
 
 Measured in December 2026 on Claude Code's documentation. The last row counts `firecrawl-mcp`'s two calls, to list the pages and read the right one, against one here. Some agents, Claude Code included, load tool definitions only when they need them, so they save less on the first row.
+
+`read_library` exists because search engines and an agent's memory lag behind releases. An agent (GLM 5.3 Flash) with these tools answered 20 questions about recent releases of 12 libraries: 13 right without it, in 5.0 calls each, and 19 or 20 with it, depending on the run, in 1.2 to 1.6. I took the questions from those releases, and some documentation sites weren't reachable in the test, so expect a smaller gain.
 
 Firecrawl's [REST API](https://docs.firecrawl.dev/api-reference/v2-introduction) is on the same port, so its SDKs work too, for example `Firecrawl(api_url="http://127.0.0.1:3002", api_key="<token>")` in Python. AI extraction (`json`, `summary`) and browser actions only exist in Firecrawl Cloud.
 

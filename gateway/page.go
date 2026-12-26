@@ -18,15 +18,16 @@ const (
 
 // The first group of each is code, to leave alone.
 var (
-	picture = regexp.MustCompile(code + `|!\[(` + label + `)\]\(` + target + `\)`)
-	anyLink = regexp.MustCompile(code + `|(!?)\[(` + label + `)\]\((` + target + `)\)`)
-	gap     = regexp.MustCompile(code + `|\n(?:[ \t]*\n){2,}`)
+	picture = regexp.MustCompile(snippet + `|!\[(` + label + `)\]\(` + target + `\)`)
+	anyLink = regexp.MustCompile(snippet + `|(!?)\[(` + label + `)\]\((` + target + `)\)`)
+	tag     = regexp.MustCompile(snippet + `|<!?/?[a-zA-Z-][^<>]*>`)
+	gap     = regexp.MustCompile(snippet + `|\n(?:[ \t]*\n){2,}`)
 )
 
 const (
-	code   = "(?s)(```.*?(?:```|\\z)|~~~.*?(?:~~~|\\z)|`[^`\n]+`)"
-	label  = `(?:[^\[\]\\]|\\.|\[(?:[^\[\]\\]|\\.)*\])*`
-	target = `[^()\s]*(?:\([^()\s]*\)[^()\s]*)*(?:\s+"[^"\n]*")?`
+	snippet = "(?s)(```.*?(?:```|\\z)|~~~.*?(?:~~~|\\z)|`[^`\n]+`)"
+	label   = `(?:[^\[\]\\]|\\.|\[(?:[^\[\]\\]|\\.)*\])*`
+	target  = `[^()\s]*(?:\([^()\s]*\)[^()\s]*)*(?:\s+"[^"\n]*")?`
 )
 
 // lighten leaves out addresses that say nothing to a reader, which can be most
@@ -39,22 +40,13 @@ func lighten(markdown, address string) string {
 	}
 	page.Fragment = ""
 	site := page.Scheme + "://" + page.Host
-	replace := func(pattern *regexp.Regexp, with func(groups []string) string) {
-		markdown = pattern.ReplaceAllStringFunc(markdown, func(match string) string {
-			groups := pattern.FindStringSubmatch(match)
-			if groups[1] != "" {
-				return match
-			}
-			return with(groups)
-		})
-	}
-	replace(picture, func(groups []string) string {
+	markdown = outsideCode(markdown, picture, func(groups []string) string {
 		if strings.TrimSpace(groups[2]) == "" {
 			return ""
 		}
 		return "![" + groups[2] + "]"
 	})
-	replace(anyLink, func(groups []string) string {
+	markdown = outsideCode(markdown, anyLink, func(groups []string) string {
 		text, to := groups[3], groups[4]
 		says := strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 		if before, _, found := strings.Cut(to, "#"); found && (before == "" || before == page.String()) {
@@ -74,8 +66,18 @@ func lighten(markdown, address string) string {
 		}
 		return groups[2] + "[" + text + "](" + to + ")"
 	})
-	replace(gap, func([]string) string { return "\n\n" })
-	return markdown
+	return outsideCode(markdown, gap, func([]string) string { return "\n\n" })
+}
+
+// outsideCode replaces what pattern matches, except where its first group is code.
+func outsideCode(markdown string, pattern *regexp.Regexp, with func(groups []string) string) string {
+	return pattern.ReplaceAllStringFunc(markdown, func(match string) string {
+		groups := pattern.FindStringSubmatch(match)
+		if groups[1] != "" {
+			return match
+		}
+		return with(groups)
+	})
 }
 
 // clip returns the part of text that starts at offset and is at most size bytes

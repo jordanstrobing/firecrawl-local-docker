@@ -40,6 +40,8 @@ const (
 
 	siteDescription = `Look for something on a whole site, or the section of it below a URL, when you don't know which page it's on. Picks the pages most likely to have it, reads them, and returns the passages about it.`
 
+	libraryDescription = `Look inside a library's newest release, straight from its registry: version, release date, code, documentation and changelog. Use it before writing code against a library, and with since to upgrade one: search engines and your memory are often releases behind. With find, returns only the passages about it.`
+
 	screenshotDescription = `See how a page looks, as an image. Use it for layout, charts, or to check what is actually visible. Shows 1,600 pixels of the page's height at a time; pass top to see further down.`
 
 	searchDescription = `Search the web through Firecrawl Cloud, or one of its indexes. The query leaves the user's server.`
@@ -76,10 +78,11 @@ type searchInput struct {
 
 func mcpHandler(engine *supervisor, search bool) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "firecrawl-local", Version: "2"}, &mcp.ServerOptions{Instructions: instructions})
-	t := &tools{engine: engine, pages: newCache[*document](), sites: newCache[siteIndex]()}
+	t := &tools{engine: engine, pages: newCache[*document](200), sites: newCache[siteIndex](200), packages: newCache[*contents](3)}
 	add(server, t, "read_page", readDescription, t.readPage)
 	add(server, t, "map_site", mapDescription, t.mapSite)
 	add(server, t, "search_site", siteDescription, t.searchSite)
+	add(server, t, "read_library", libraryDescription, t.readLibrary)
 	add(server, t, "screenshot", screenshotDescription, t.screenshot)
 	if search {
 		add(server, t, "search_web", searchDescription, t.search)
@@ -94,9 +97,10 @@ func mcpHandler(engine *supervisor, search bool) http.Handler {
 }
 
 type tools struct {
-	engine *supervisor
-	pages  *cache[*document]
-	sites  *cache[siteIndex]
+	engine   *supervisor
+	pages    *cache[*document]
+	sites    *cache[siteIndex]
+	packages *cache[*contents]
 }
 
 // add registers a read-only tool. Errors go to the agent as the tool's result.
@@ -285,6 +289,7 @@ func (t *tools) search(ctx context.Context, e *engine, in searchInput) ([]mcp.Co
 // cache keeps what was fetched most recently, so that reading on from an offset
 // doesn't fetch the page again or land in a different version of it.
 type cache[V any] struct {
+	size    int
 	mu      sync.Mutex
 	entries map[string]cached[V]
 }
@@ -294,12 +299,11 @@ type cached[V any] struct {
 	at    time.Time
 }
 
-const (
-	cacheTime = 15 * time.Minute
-	cacheSize = 200
-)
+const cacheTime = 15 * time.Minute
 
-func newCache[V any]() *cache[V] { return &cache[V]{entries: map[string]cached[V]{}} }
+func newCache[V any](size int) *cache[V] {
+	return &cache[V]{size: size, entries: map[string]cached[V]{}}
+}
 
 func (c *cache[V]) get(key string) (value V, ok bool) {
 	c.mu.Lock()
@@ -315,7 +319,7 @@ func (c *cache[V]) put(key string, value V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries[key] = cached[V]{value, time.Now()}
-	for len(c.entries) > cacheSize {
+	for len(c.entries) > c.size {
 		oldest := ""
 		for k, entry := range c.entries {
 			if oldest == "" || entry.at.Before(c.entries[oldest].at) {

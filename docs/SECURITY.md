@@ -15,6 +15,8 @@ Report one in this image privately, with **Report a vulnerability** on this repo
 
 **A page gives your agent instructions.** The server tells agents to treat pages as untrusted, but can't make them. If you let an agent open any URL without asking, such a page could get it to send data out inside a URL. Keep approvals on for agents that handle secrets.
 
+**A library is malicious.** `read_library` downloads packages only from npm, PyPI, crates.io and Go's module proxy. It reads them in memory, with limits on their size, and never installs or runs anything. Their text is as untrusted as a page's.
+
 **Someone else uses your server.** It listens on `127.0.0.1` unless you change that. Every request needs the token, `/mcp` and `/health` included, and has to use a host name the server knows, which stops websites from reaching it through your browser. The gateway checks neither itself: it asks Firecrawl Local, so there's one set of rules.
 
 **An update is malicious or broken.** A new Firecrawl Local release waits three days before it's built. An image is published only after it passes the smoke tests, with an attestation that ties it to this repository's workflow.

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -85,6 +86,10 @@ func TestSearchFindsTheSameThingInOtherWords(t *testing.T) {
 	got := meaning.vector(text)[:3]
 	if slices.ContainsFunc([]int{0, 1, 2}, func(i int) bool { return math.Abs(float64(got[i]-want[i])) > 1e-4 }) {
 		t.Errorf("the vector starts with %v", got)
+	}
+
+	if found := search([]string{"완전히 다른 내용"}, "훅 제한 시간"); len(found) > 0 {
+		t.Errorf("the English model guessed at Korean: %v", found)
 	}
 
 	page := strings.Repeat("Some other text about servers.\n\n", 200) + "## Images\nEncode the photo as base64.\n"
@@ -327,6 +332,24 @@ func TestSiteSearchStopsWhenTheSiteSaysItsTooMuch(t *testing.T) {
 	}
 	if answer := result.Content[0].(*mcp.TextContent).Text; !result.IsError || asked.Load() != 5 || !strings.Contains(answer, "429") {
 		t.Errorf("asked for %d pages, got %q", asked.Load(), answer)
+	}
+}
+
+func TestBusySitesAreAskedOnceMore(t *testing.T) {
+	patience = 0
+	defer func() { patience = 5 * time.Second }()
+	asked := 0
+	session, err := connect(t, fakeEngine(t, func(map[string]any) string {
+		if asked++; asked == 1 {
+			return `{"markdown":"Too many requests","metadata":{"statusCode":429}}`
+		}
+		return `{"markdown":"Welcome","metadata":{"statusCode":200}}`
+	}), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, isError := read(t, session, map[string]any{"url": "https://a.test/"}); isError || asked != 2 {
+		t.Errorf("asked %d times, got %q", asked, answer)
 	}
 }
 

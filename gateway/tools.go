@@ -159,7 +159,7 @@ func (t *tools) readPage(ctx context.Context, e *engine, in readInput) ([]mcp.Co
 	}
 	if doc == nil {
 		var err error
-		if doc, err = e.scrape(ctx, in.options()); err != nil {
+		if doc, err = e.scrapePatiently(ctx, in.options()); err != nil {
 			return nil, err
 		}
 		t.pages.put(key, doc)
@@ -236,7 +236,7 @@ func (t *tools) readPages(ctx context.Context, e *engine, in readManyInput) ([]m
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			options := readInput{URL: pageURL}.options()
-			doc, err := e.scrape(ctx, options)
+			doc, err := e.scrapePatiently(ctx, options)
 			if err == nil {
 				t.pages.put(fmt.Sprint(options), doc)
 				results[i], err = pageResult(doc, 0, size)

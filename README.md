@@ -50,7 +50,7 @@ Run the command it prints on the device where your agents are. Without Tailscale
 | `screenshot` | See how a page looks. |
 | `search_web` | Search the web, or Firecrawl's indexes of code, research, US law and PDFs. Only there if you turn on `FIRECRAWL_CLOUD`; agents usually have their own search. |
 
-Searches match meaning as well as words, so "send a picture" finds "encode the image". That uses [blink-8M](https://huggingface.co/minishlab/blink-8M), a 30 MB model in the image that needs no GPU and works best in English.
+Searches match meaning as well as words, so "send a picture" finds "encode the image". That uses [blink-8M](https://huggingface.co/minishlab/blink-8M), a 30 MB model in the image that needs no GPU and is made for English. Questions in scripts such as Korean or Chinese match by words only.
 
 Compared with the official `firecrawl-mcp` 3.47.0 on the same server, in characters the agent has to take in:
 
@@ -70,6 +70,7 @@ Firecrawl's [REST API](https://docs.firecrawl.dev/api-reference/v2-introduction)
 Firecrawl Local tells sites what it is, and this image doesn't disguise it. To be blocked less:
 
 - Run it at home rather than on a cloud server.
+- Leave its description of its browser alone. The gateway keeps it accurate, because sites distrust a browser that claims to be another one.
 - Prefer `search_site` to reading many pages. It loads as few as it can, reuses them for 15 minutes, and stops when a site says it's too much.
 - Set `FIRECRAWL_CLOUD=auto`, and Firecrawl's cloud fetches the pages that still refuse your server. It needs no account, but Firecrawl sees their addresses.
 

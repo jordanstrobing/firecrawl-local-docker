@@ -186,15 +186,15 @@ func rank(all []passage, query string, closest float64) []passage {
 	}
 
 	var about []float32
-	if meaning != nil {
-		about = meaning.vector(query)
+	if meaning != nil && !strings.ContainsFunc(query, func(r rune) bool { return unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r) }) {
+		about = meaning.vector(query) // the model hardly knows other scripts
 	}
 	var found []passage
 	for i, p := range all {
 		if most > 0 {
 			p.score /= most
 		}
-		if meaning != nil {
+		if about != nil {
 			p.close = similarity(about, meaning.vector(p.section+"\n"+p.text))
 			if p.score > 0 || p.close > closest {
 				p.score += meaningWeight * p.close

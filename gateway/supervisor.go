@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -44,6 +47,7 @@ func (s *supervisor) run(ctx context.Context) error {
 
 		cmd := exec.CommandContext(engineCtx, engineBinary, s.args...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		cmd.Env = append(userAgent(ctx), os.Environ()...) // the owner's own setting wins
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		// SIGTERM lets it close Chromium. Docker kills the container after 10 seconds.
 		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -61,6 +65,28 @@ func (s *supervisor) run(ctx context.Context) error {
 			return errors.Join(errors.New("firecrawl-local stopped"), err)
 		}
 	}
+}
+
+var chromiumVersion = regexp.MustCompile(`\d+(\.\d+){3}`)
+
+// userAgent makes Firecrawl Local describe its browser as it is, with the name
+// Firecrawl Local always gives. By default it says that it's Chrome 141 on a
+// Mac, which sites can tell isn't true, and that is a reason to block it.
+func userAgent(ctx context.Context) []string {
+	browser, err := exec.CommandContext(ctx, os.Getenv("FIRECRAWL_CHROME_PATH"), "--version").Output()
+	version := chromiumVersion.Find(browser)
+	if err != nil || version == nil {
+		return nil
+	}
+	engine, err := exec.CommandContext(ctx, engineBinary, "--version").Output()
+	fields := strings.Fields(string(engine))
+	if err != nil || len(fields) == 0 {
+		return nil
+	}
+	major, _, _ := strings.Cut(string(version), ".")
+	machine := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+	return []string{fmt.Sprintf("FIRECRAWL_LOCAL_USER_AGENT=Mozilla/5.0 (X11; Linux %s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36 FirecrawlLocal/%s (+https://firecrawl.dev/local)",
+		machine, major, fields[len(fields)-1])}
 }
 
 // cleanUp removes what an engine that didn't end cleanly leaves behind: its

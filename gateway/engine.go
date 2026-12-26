@@ -124,6 +124,26 @@ func (e *engine) scrape(ctx context.Context, options map[string]any) (*document,
 	return doc, err
 }
 
+// scrapePatiently also tries once more, a little later, if the site says that
+// it's getting too many requests or is overloaded.
+func (e *engine) scrapePatiently(ctx context.Context, options map[string]any) (*document, error) {
+	doc, err := e.scrape(ctx, options)
+	if err != nil || (doc.Metadata.StatusCode != http.StatusTooManyRequests && doc.Metadata.StatusCode != http.StatusServiceUnavailable) {
+		return doc, err
+	}
+	select {
+	case <-ctx.Done():
+		return doc, nil
+	case <-time.After(patience):
+	}
+	if again, err := e.scrape(ctx, options); err == nil {
+		return again, nil
+	}
+	return doc, nil
+}
+
+var patience = 5 * time.Second
+
 var loading = regexp.MustCompile(`(?i)\b(loading|please wait)\b`)
 
 // stillLoading reports whether a page seems to have been read before its

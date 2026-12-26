@@ -24,6 +24,11 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 WORKDIR /src
 COPY gateway/go.mod gateway/go.sum ./
 RUN go mod download
+# The model that lets searches match meaning, at a fixed version.
+ARG MODEL=https://huggingface.co/minishlab/blink-8M/resolve/ba7762055430a762ddaa820f27ce1595a8832783
+ADD --checksum=sha256:9fb42e7cbc2991e70d8b0e617d5cd51a6f8acbef733a1c7ef86b458917ea870c --chmod=644 $MODEL/model.safetensors /out/share/blink-8M/
+ADD --checksum=sha256:37cd76732f3877bd1863b9dbc209984ebd70f8361e4e322f8d06426848e0ced1 --chmod=644 $MODEL/tokenizer.json /out/share/blink-8M/
+ENV GATEWAY_MODEL=/out/share/blink-8M
 COPY gateway/ ./
 RUN go vet ./... && go test ./...
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/bin/gateway .; \
@@ -68,6 +73,8 @@ COPY --from=build /out/share/doc/firecrawl-local/ /usr/share/doc/firecrawl-local
 COPY licenses/AGPL-3.0.txt /usr/share/doc/firecrawl-local/LICENSE
 COPY --from=gateway /out/bin/gateway /usr/local/bin/gateway
 COPY --from=gateway /out/share/doc/gateway/ /usr/share/doc/gateway/
+COPY --from=gateway /out/share/blink-8M/ /usr/share/blink-8M/
+COPY licenses/blink-8M.txt /usr/share/doc/blink-8M/LICENSE
 # Web pages run in Chromium, so start it without the server's token and API key.
 COPY --chmod=755 <<'EOF' /usr/local/bin/chromium
 #!/bin/sh
@@ -86,6 +93,7 @@ ENV FIRECRAWL_CHROME_PATH=/usr/local/bin/chromium
 # Scroll rendered pages, for content that only loads on the way down. Costs
 # about half a second on tall ones.
 ENV FIRECRAWL_LOCAL_SCROLL=1
+ENV GATEWAY_MODEL=/usr/share/blink-8M
 USER 10001:10001
 WORKDIR /home/firecrawl
 EXPOSE 3002

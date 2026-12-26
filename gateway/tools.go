@@ -83,7 +83,7 @@ type searchInput struct {
 
 func mcpHandler(engine *supervisor, search bool) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "firecrawl-local", Version: "2"}, &mcp.ServerOptions{Instructions: instructions})
-	t := &tools{engine: engine, pages: newCache()}
+	t := &tools{engine: engine, pages: newCache[*document](), sites: newCache[siteIndex]()}
 	add(server, t, "read_page", readDescription, t.readPage)
 	add(server, t, "read_pages", readManyDescription, t.readPages)
 	add(server, t, "map_site", mapDescription, t.mapSite)
@@ -103,7 +103,8 @@ func mcpHandler(engine *supervisor, search bool) http.Handler {
 
 type tools struct {
 	engine *supervisor
-	pages  *cache
+	pages  *cache[*document]
+	sites  *cache[siteIndex]
 }
 
 // add registers a read-only tool. Errors go to the agent as the tool's result.
@@ -154,7 +155,7 @@ func (t *tools) readPage(ctx context.Context, e *engine, in readInput) ([]mcp.Co
 	key := fmt.Sprint(in.options())
 	var doc *document
 	if in.Offset > 0 {
-		doc = t.pages.get(key)
+		doc, _ = t.pages.get(key)
 	}
 	if doc == nil {
 		var err error
@@ -174,7 +175,7 @@ func (t *tools) readPage(ctx context.Context, e *engine, in readInput) ([]mcp.Co
 	if problem := doc.problem(); problem != "" {
 		return nil, errors.New(describe(doc, problem))
 	}
-	found := search([]string{doc.Markdown}, in.Find, func(int) string { return describe(doc, "") })
+	found := format(search([]string{doc.Markdown}, in.Find), 1, func(int) string { return describe(doc, "") })
 	if found == "" {
 		return text(fmt.Sprintf("%s\nNothing on this page matches %q. Its headings, by offset:\n%s",
 			describe(doc, ""), in.Find, outline(headings(doc.Markdown, 0)))), nil
@@ -326,16 +327,16 @@ func (t *tools) search(ctx context.Context, e *engine, in searchInput) ([]mcp.Co
 	return text(b.String()), nil
 }
 
-// cache keeps the pages read most recently, so that reading on from an offset
+// cache keeps what was fetched most recently, so that reading on from an offset
 // doesn't fetch the page again or land in a different version of it.
-type cache struct {
+type cache[V any] struct {
 	mu      sync.Mutex
-	entries map[string]cached
+	entries map[string]cached[V]
 }
 
-type cached struct {
-	doc *document
-	at  time.Time
+type cached[V any] struct {
+	value V
+	at    time.Time
 }
 
 const (
@@ -343,21 +344,22 @@ const (
 	cacheSize = 200
 )
 
-func newCache() *cache { return &cache{entries: map[string]cached{}} }
+func newCache[V any]() *cache[V] { return &cache[V]{entries: map[string]cached[V]{}} }
 
-func (c *cache) get(key string) *document {
+func (c *cache[V]) get(key string) (value V, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if entry, ok := c.entries[key]; ok && time.Since(entry.at) < cacheTime {
-		return entry.doc
+	entry, ok := c.entries[key]
+	if !ok || time.Since(entry.at) >= cacheTime {
+		return value, false
 	}
-	return nil
+	return entry.value, true
 }
 
-func (c *cache) put(key string, doc *document) {
+func (c *cache[V]) put(key string, value V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[key] = cached{doc, time.Now()}
+	c.entries[key] = cached[V]{value, time.Now()}
 	for len(c.entries) > cacheSize {
 		oldest := ""
 		for k, entry := range c.entries {

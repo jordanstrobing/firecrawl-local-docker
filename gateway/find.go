@@ -15,6 +15,12 @@ const (
 	foundChars   = 4_000 // about what one search returns
 	maxDistinct  = 50    // passages checked for repeats
 	maxLeads     = 10    // places it only names after that
+
+	// Measured on questions about documentation sites: right answers are mostly
+	// above 0.4 and text about something else is below it.
+	closeEnough   = 0.4
+	veryClose     = 0.55
+	meaningWeight = 2 // against 1 for the words of the best match
 )
 
 // passage is a piece of a page: whole paragraphs, list items, table rows or
@@ -25,6 +31,7 @@ type passage struct {
 	section string // the headings above it
 	text    string
 	score   float64
+	close   float64 // to the query in meaning: 1 is the same
 }
 
 // passages splits a page into pieces to rank. Together they are the whole page
@@ -122,10 +129,12 @@ var stopWords = func() map[string]bool {
 	return set
 }()
 
-// rank returns the passages that fit query, best first. It scores them with
-// BM25, which favors words that are rare in these pages, and puts the ones
-// that contain the query as it is first.
-func rank(all []passage, query string) []passage {
+// rank returns the passages that fit query, best first. It scores them by the
+// words they share with it (BM25, which favors words that are rare in these
+// pages) and by how close they are in meaning. The ones that contain the query
+// as it is come first. Ones that share no words fit if they're closer than
+// closest.
+func rank(all []passage, query string, closest float64) []passage {
 	// Without the addresses of links, which can be most of the text. Reading the
 	// page shows them.
 	raw := all
@@ -164,12 +173,31 @@ func rank(all []passage, query string) []passage {
 	average := max(total/float64(max(len(all), 1)), 1)
 
 	const k, b = 1.2, 0.5
-	var found []passage
-	for i, p := range all {
+	most := 0.0
+	for i := range all {
+		p := &all[i]
 		for _, word := range wanted {
 			if n := counts[i][word]; n > 0 {
 				rarity := math.Log(1 + (float64(len(all))-containing[word]+0.5)/(containing[word]+0.5))
 				p.score += rarity * n * (k + 1) / (n + k*(1-b+b*lengths[i]/average))
+			}
+		}
+		most = max(most, p.score)
+	}
+
+	var about []float32
+	if meaning != nil {
+		about = meaning.vector(query)
+	}
+	var found []passage
+	for i, p := range all {
+		if most > 0 {
+			p.score /= most
+		}
+		if meaning != nil {
+			p.close = similarity(about, meaning.vector(p.section+"\n"+p.text))
+			if p.score > 0 || p.close > closest {
+				p.score += meaningWeight * p.close
 			}
 		}
 		switch {
@@ -217,15 +245,24 @@ func withoutRepeats(found []passage) []passage {
 	return kept
 }
 
-// search finds the passages in pages that fit query, and formats the best of
-// them under the page they're from. name gives the line to put above a page. It
-// returns nothing if there are none.
-func search(pages []string, query string, name func(page int) string) string {
+// search finds the passages in pages that fit query, best first.
+func search(pages []string, query string) []passage {
 	var all []passage
 	for i, page := range pages {
 		all = append(all, passages(i, page)...)
 	}
-	found := withoutRepeats(rank(all, query))
+	return withoutRepeats(rank(all, query, closeEnough))
+}
+
+// answered reports whether one of the passages is so close to the query that
+// more pages would hardly help.
+func answered(found []passage) bool {
+	return slices.ContainsFunc(found, func(p passage) bool { return p.close >= veryClose })
+}
+
+// format shows the best passages under the page they're from. name gives the
+// line to put above a page. It returns nothing if there are none.
+func format(found []passage, pages int, name func(page int) string) string {
 	shown := len(found)
 	for i, size := 0, 0; i < len(found); i++ {
 		if size += len(found[i].text) + len(found[i].section) + 10; size > foundChars && i > 0 {
@@ -248,7 +285,7 @@ func search(pages []string, query string, name func(page int) string) string {
 		if i == 0 {
 			fmt.Fprint(&b, "Weaker matches, by offset:\n")
 		}
-		if len(pages) > 1 && (i == 0 || rest[i-1].page != p.page) {
+		if pages > 1 && (i == 0 || rest[i-1].page != p.page) {
 			fmt.Fprintln(&b, name(p.page))
 		}
 		fmt.Fprintf(&b, "%d: %s\n", p.offset, shorten(cmp.Or(p.section, p.text), 100))

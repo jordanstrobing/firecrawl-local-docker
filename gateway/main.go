@@ -53,6 +53,11 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	if folder := os.Getenv("GATEWAY_MODEL"); folder != "" {
+		if meaning, err = loadModel(folder); err != nil {
+			return err
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 

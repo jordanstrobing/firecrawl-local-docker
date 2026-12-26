@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -51,22 +54,52 @@ func TestSearchUnderstandsMoreThanExactText(t *testing.T) {
 	page := "# Guide\n" + filler + "## Deleting\nSet `maxRetries` to try again if a [folder](https://a.test/folders) is busy.\n\n" + filler
 	name := func(int) string { return "https://a.test/" }
 	for _, query := range []string{"MAXRETRIES", "how do I retry deleting folders", "if a folder is busy", "a.test/folders"} {
-		found := search([]string{filler, page}, query, name)
+		found := format(search([]string{filler, page}, query), 2, name)
 		if best, _, _ := strings.Cut(found, "Weaker matches"); !strings.Contains(best, "Guide > Deleting\nSet `maxRetries`") {
 			t.Errorf("%s: got %q", query, found)
 		}
 	}
-	if found := search([]string{page}, "zebra", name); found != "" {
+	if found := format(search([]string{page}, "zebra"), 2, name); found != "" {
 		t.Errorf("found zebra in %q", found)
 	}
-	if found := search([]string{"網頁抓取工具\n\n完全不同"}, "抓取", name); !strings.Contains(found, "網頁抓取工具") {
+	if found := format(search([]string{"網頁抓取工具\n\n完全不同"}, "抓取"), 2, name); !strings.Contains(found, "網頁抓取工具") {
 		t.Errorf("Chinese: got %q", found)
+	}
+}
+
+// The Dockerfile runs this with the model. Elsewhere, set GATEWAY_MODEL to its folder.
+func TestSearchFindsTheSameThingInOtherWords(t *testing.T) {
+	folder := os.Getenv("GATEWAY_MODEL")
+	if folder == "" {
+		t.Skip("GATEWAY_MODEL isn't set")
+	}
+	var err error
+	if meaning, err = loadModel(folder); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { meaning = nil }()
+
+	// From the original library, model2vec 0.13.0.
+	text := "Set `maxRetries` to 3 — café Zażółć ß 網頁"
+	want := []float32{0.04567, -0.02492, 0.01631}
+	got := meaning.vector(text)[:3]
+	if slices.ContainsFunc([]int{0, 1, 2}, func(i int) bool { return math.Abs(float64(got[i]-want[i])) > 1e-4 }) {
+		t.Errorf("the vector starts with %v", got)
+	}
+
+	page := strings.Repeat("Some other text about servers.\n\n", 200) + "## Images\nEncode the photo as base64.\n"
+	name := func(int) string { return "" }
+	if found := format(search([]string{page}, "send a picture"), 2, name); !strings.Contains(found, "Encode the photo") {
+		t.Errorf("got %q", found)
+	}
+	if found := format(search([]string{page}, "zebra"), 2, name); found != "" {
+		t.Errorf("found zebra in %q", found)
 	}
 }
 
 func TestSearchShowsRepeatedTextOnce(t *testing.T) {
 	text := "The limit is 100 requests for each batch, or 256 MB.\n"
-	found := search([]string{text, "Beta. " + text}, "batch limit", func(page int) string { return fmt.Sprint("page ", page) })
+	found := format(search([]string{text, "Beta. " + text}, "batch limit"), 2, func(page int) string { return fmt.Sprint("page ", page) })
 	if strings.Count(found, "256 MB") != 1 {
 		t.Errorf("got %q", found)
 	}
@@ -230,19 +263,13 @@ func TestMissingPagesSuggestRealOnes(t *testing.T) {
 	}
 }
 
-func TestSiteSearchReadsPagesInOneLanguage(t *testing.T) {
-	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v2/map" {
-			fmt.Fprint(w, `{"links":[{"url":"https://a.test/de/setup"},{"url":"https://a.test/en/setup"},{"url":"https://a.test/zh-CN/setup"},{"url":"https://a.test/en/use"}]}`)
-			return
-		}
-		fmt.Fprint(w, `{"data":{"metadata":{"statusCode":404}}}`)
-	}))
-	defer site.Close()
-	address, _ := url.Parse(site.URL)
-	caller := &engine{supervisor: &supervisor{url: address}}
-	likely, known := caller.likelyPages(t.Context(), "https://a.test/", "setup")
-	if known != 2 || !slices.Equal(likely, []string{"https://a.test/en/setup", "https://a.test/en/use"}) {
+func TestSiteSearchReadsEachPageOnce(t *testing.T) {
+	site := siteIndex{
+		urls:      []string{"https://a.test/de/setup", "https://a.test/en/setup", "https://a.test/zh-CN/setup", "https://a.test/en/use"},
+		described: map[string]string{"https://a.test/en/use/": "Use"},
+	}
+	likely, known := likelyPages(site, "https://a.test/", "setup")
+	if known != 2 || !slices.Equal(likely, []string{"https://a.test/en/setup", "https://a.test/en/use/"}) {
 		t.Errorf("chose %v of %d", likely, known)
 	}
 }
@@ -268,6 +295,38 @@ func TestSiteSearchReadsTheLikeliestPage(t *testing.T) {
 	answer := result.Content[0].(*mcp.TextContent).Text
 	if !slices.Equal(asked, []any{"https://a.test/docs/permissions"}) || !strings.Contains(answer, "can be denied") {
 		t.Errorf("read %v, got %q", asked, answer)
+	}
+}
+
+func TestSiteSearchStopsWhenTheSiteSaysItsTooMuch(t *testing.T) {
+	var asked atomic.Int32
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/map" {
+			var links []string
+			for i := range 30 {
+				links = append(links, fmt.Sprintf(`{"url":"https://a.test/%d"}`, i))
+			}
+			fmt.Fprintf(w, `{"links":[%s]}`, strings.Join(links, ","))
+			return
+		}
+		var options struct{ URL string }
+		_ = json.NewDecoder(r.Body).Decode(&options)
+		if r.URL.Path == "/v2/scrape" && !strings.HasSuffix(options.URL, "llms.txt") {
+			asked.Add(1)
+		}
+		fmt.Fprint(w, `{"data":{"metadata":{"statusCode":429}}}`)
+	}))
+	defer site.Close()
+	session, err := connect(t, site, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "search_site", Arguments: map[string]any{"url": "https://a.test/", "find": "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer := result.Content[0].(*mcp.TextContent).Text; !result.IsError || asked.Load() != 5 || !strings.Contains(answer, "429") {
+		t.Errorf("asked for %d pages, got %q", asked.Load(), answer)
 	}
 }
 

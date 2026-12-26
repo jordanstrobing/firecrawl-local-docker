@@ -173,7 +173,7 @@ func (e *engine) similar(ctx context.Context, missing string) []string {
 			candidates = append(candidates, passage{text: link})
 		}
 	}
-	found := rank(candidates, u.Path)
+	found := rank(candidates, u.Path, 0)
 	var closest []string
 	for _, p := range found[:min(5, len(found))] {
 		closest = append(closest, p.text)

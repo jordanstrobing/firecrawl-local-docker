@@ -46,9 +46,11 @@ Run the command it prints on the device where your agents are. Without Tailscale
 | `read_page` | Read a page, PDF or Office document. Long ones come in parts, with an outline of the rest. With `find`, returns only the passages about a question, some keywords or exact text. A missing page comes back with the closest real addresses. |
 | `read_pages` | Read up to 10 pages at once. |
 | `map_site` | List a site's URLs to find the right page. |
-| `search_site` | Look for something on a whole site. Picks the likeliest pages from its sitemap and `llms.txt`, reads them, and returns the passages about it. |
+| `search_site` | Look for something on a whole site. Picks the likeliest pages from its sitemap and `llms.txt`, reads a few at a time until one has the answer, and returns the passages about it. |
 | `screenshot` | See how a page looks. |
 | `search_web` | Search the web, or Firecrawl's indexes of code, research, US law and PDFs. Only there if you turn on `FIRECRAWL_CLOUD`; agents usually have their own search. |
+
+Searches match meaning as well as words, so "send a picture" finds "encode the image". That uses [blink-8M](https://huggingface.co/minishlab/blink-8M), a 30 MB model in the image that needs no GPU and works best in English.
 
 Compared with the official `firecrawl-mcp` 3.47.0 on the same server, in characters the agent has to take in:
 
@@ -62,6 +64,14 @@ Compared with the official `firecrawl-mcp` 3.47.0 on the same server, in charact
 Measured in December 2026 on Claude Code's documentation. The last row counts `firecrawl-mcp`'s two calls, to list the pages and read the right one, against one here. Some agents, Claude Code included, load tool definitions only when they need them, so they save less on the first row.
 
 Firecrawl's [REST API](https://docs.firecrawl.dev/api-reference/v2-introduction) is on the same port, so its SDKs work too, for example `Firecrawl(api_url="http://127.0.0.1:3002", api_key="<token>")` in Python. AI extraction (`json`, `summary`) and browser actions only exist in Firecrawl Cloud.
+
+## Sites that block it
+
+Firecrawl Local tells sites what it is, and this image doesn't disguise it. To be blocked less:
+
+- Run it at home rather than on a cloud server.
+- Prefer `search_site` to reading many pages. It loads as few as it can, reuses them for 15 minutes, and stops when a site says it's too much.
+- Set `FIRECRAWL_CLOUD=auto`, and Firecrawl's cloud fetches the pages that still refuse your server. It needs no account, but Firecrawl sees their addresses.
 
 ## Configuration
 

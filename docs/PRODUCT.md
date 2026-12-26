@@ -13,7 +13,7 @@ Firecrawl Local in Docker lets an AI agent read the web through its user's own h
 
 - A fork of Firecrawl Local. Scraping bugs get fixed upstream. The gateway works around one only if it stops people from reading pages, and links the issue so that the workaround can go when the fix arrives.
 - A hosted or multi-user service: there's one token, and no accounts, quotas or usage tracking.
-- A way around sites that block scrapers.
+- A way around sites that block scrapers. It says what it is, loads as few pages as it can, and leaves the rest to Firecrawl's cloud if the user turns that on.
 
 ## Tools
 

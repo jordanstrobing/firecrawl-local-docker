@@ -18,6 +18,10 @@ Firecrawl Local (the firecrawl-local binary in the image)
 Go modules (in the gateway binary in the image)
   Each module's license is under /usr/share/doc/gateway/ in the image.
 
+blink-8M (the model for searches in the image)
+  From MinishLab (https://huggingface.co/minishlab/blink-8M), unchanged, at the
+  commit in the Dockerfile. Licensed under the MIT License; see blink-8M.txt.
+
 Debian packages (Chromium and the base system)
   Each package's copyright and license are at /usr/share/doc/<package>/copyright
   in the image. Source is available from https://sources.debian.org.

@@ -2,95 +2,113 @@
 
 [![build](https://github.com/jordanstrobing/firecrawl-local-docker/actions/workflows/build.yml/badge.svg)](https://github.com/jordanstrobing/firecrawl-local-docker/actions/workflows/build.yml)
 
-Private web scraping for AI agents like Claude Code and Codex, on your own hardware.
+Lets AI agents like Claude Code and Codex read the web through your own hardware, privately.
 
-[Firecrawl Local](https://docs.firecrawl.dev/quickstarts/firecrawl-local) is Firecrawl's open-source scraper: it turns web pages, PDFs and documents into clean markdown with the same code as Firecrawl's cloud service. This project packages it with a headless Chromium for JavaScript pages, as a locked-down Docker image for `amd64` and `arm64`. Thanks to the Firecrawl team for open-sourcing it.
+[Firecrawl Local](https://docs.firecrawl.dev/quickstarts/firecrawl-local) is Firecrawl's open-source scraper: it turns web pages, PDFs and Office documents into clean markdown. This project puts it in a locked-down Docker image for `amd64` and `arm64`, with a headless Chromium for JavaScript pages and an [MCP](https://modelcontextprotocol.io) server that agents connect to directly. Thanks to the Firecrawl team for open-sourcing it.
 
-## How it works
-
-1. Your agent finds pages with its own web search.
-2. It sends the URLs it wants to read to your Firecrawl Local server.
-3. The server fetches and cleans them on your hardware and returns markdown.
-
-By default nothing goes to Firecrawl, and there's no account, no credits and no rate limit.
+- **Private.** Pages go from the website to your server to your agent, and libraries and repositories come straight from their official source. No account and no credits.
+- **More than reading.** Agents can also click, fill in forms and page through results, in the server's own browser.
+- **Small answers.** Agents ask a long page or a whole site a question and get the passages about it, not all of the text.
+- **One command to connect.** Nothing to install where your agents run.
+- **Recovers by itself.** If Chromium or Firecrawl Local gets stuck, it's restarted.
 
 ## Setup
 
-### 1. Run the server
-
-On the machine that will host it, such as your computer, a home server or a Raspberry Pi. A machine at home works better than a cloud server: sites block datacenter addresses more often than home connections. You need Docker 28 or newer with Compose (older versions can let other devices on your network reach ports published on `127.0.0.1`), git, openssl and curl, in a Linux, macOS or WSL2 shell. It's tested on Linux with Docker Engine, including a Raspberry Pi 5; Docker Desktop should work but isn't tested yet.
+You need Docker 28 or newer with Compose, and git, in a Linux, macOS or WSL2 shell. A machine at home, such as your computer or a Raspberry Pi, works better than a cloud server: sites block datacenter addresses more often. It's tested on Linux; Docker Desktop should work but isn't tested.
 
 ```bash
 git clone https://github.com/jordanstrobing/firecrawl-local-docker && cd firecrawl-local-docker
-[ -f .env ] || (umask 077; echo "FIRECRAWL_LOCAL_TOKEN=$(openssl rand -hex 32)" > .env)
-docker compose up -d --wait
+./setup.sh
 ```
 
-The second line generates the server's password into `.env`, unless it already exists. Check that it's running:
+This starts the server and prints the command that connects your agents. For Claude Code, it looks like this:
 
 ```bash
-sed -n 's/^FIRECRAWL_LOCAL_TOKEN=/Authorization: Bearer /p' .env | curl -H @- http://127.0.0.1:3002/health
+claude mcp add --scope user --transport http firecrawl-local http://127.0.0.1:3002/mcp --header "Authorization: Bearer <token>"
 ```
 
-It should answer `{"status":"ok",…}`.
+Start a new session and ask: *Read https://example.com with Firecrawl.*
 
-### 2. Reach it from your other devices
+### Agents on other devices
 
-Skip this if your agents run on the same machine as the server.
-
-The server only listens on `127.0.0.1`. With [Tailscale](https://tailscale.com) on the server and your devices, in the same tailnet, forward the port to the tailnet and tell the server its name, which `tailscale status` shows:
+The server only listens on its own machine. To reach it from others, install [Tailscale](https://tailscale.com) on both, then run this on the server, with its name from `tailscale status`:
 
 ```bash
 tailscale serve --bg --tcp 3002 tcp://127.0.0.1:3002
-echo "FIRECRAWL_HOSTNAME=myserver" >> .env   # this machine's Tailscale name
-docker compose up -d
+./setup.sh myserver
 ```
 
-Only devices your tailnet allows can connect, and it keeps working after a reboot. To check, run `curl -H 'Authorization: Bearer <token>' http://myserver:3002/health` from another device, with the token from the server's `.env`. Without Tailscale, see `FIRECRAWL_BIND_ADDRESS` under [Configuration](#configuration).
+Run the command it prints on the device where your agents are. Without Tailscale, see `FIRECRAWL_BIND_ADDRESS` below.
 
-### 3. Connect your agents
+## What agents can do
 
-On the machine where your agents run, with Node.js 22 or newer and your agents (such as Claude Code or Codex) already installed:
-
-```bash
-npx add-mcp firecrawl-mcp@3.40.0 --name firecrawl-local -g --env 'FIRECRAWL_API_URL=${FIRECRAWL_API_URL}' --env 'FIRECRAWL_API_KEY=${FIRECRAWL_API_KEY}'
-npx skills add jordanstrobing/firecrawl-local-docker -g
-```
-
-Both commands ask which agents to set up: Claude Code, Codex, OpenCode, Cursor and [more](https://github.com/neon-solutions/add-mcp#supported-agents). They use two open standards, [MCP](https://modelcontextprotocol.io) and [Agent Skills](https://agentskills.io), both governed by the Linux Foundation's [Agentic AI Foundation](https://aaif.io).
-
-- The first connects your agents to the server. The `${…}` placeholders make it ask for the values: enter the URL (`http://127.0.0.1:3002`, or `http://myserver:3002` from step 2) and the token from the server's `.env`.
-- The second installs a [skill](skills/firecrawl-local/SKILL.md) that tells agents when to use Firecrawl rather than their built-in fetch tool, and how to keep its output small.
-
-Start a new agent session and ask, for example, *Read https://example.com with Firecrawl and summarize it.*
-
-**Optional:**
-
-- To stop agents asking for approval each time they read a page, add `--auto-approve --approve-tool firecrawl_scrape --approve-tool firecrawl_map --approve-tool firecrawl_crawl --approve-tool firecrawl_check_crawl_status` to the first command (Claude Code and Codex). Agents can then open any URL without asking, so a page with hidden instructions could get one to send data out in a URL. Leave it off if your agents handle secrets.
-- Claude Code can save long pages to a file and read only the part it needs, if `FIRECRAWL_API_URL` and `FIRECRAWL_API_KEY` are in the `env` section of `~/.claude/settings.json`.
-- Firecrawl's SDKs take the same URL and token, for example `Firecrawl(api_url="http://myserver:3002", api_key="<token>")` in Python.
-
-## What it can do
-
-| | |
+| Tool | |
 | --- | --- |
-| Read web pages, PDFs and Office documents | On your server |
-| Crawl a site, map its links, read a batch of URLs | On your server |
-| Render JavaScript and take screenshots | On your server, in Chromium |
-| Web search, Alexandria data, retrying pages that block you | Firecrawl Cloud, only if you turn it on with `FIRECRAWL_CLOUD` |
-| AI extraction (`json`, `summary`) and browser actions | Firecrawl Cloud only |
+| `read_page` | Read a page, PDF or Office document. Long ones come in parts, with an outline of the rest. With `find`, returns only the passages about a question, some keywords or exact text. Leaves out the addresses of pictures and footnotes, which can be half of a page's text. A missing page comes back with the closest real addresses. GitHub, Stack Overflow, npm and posts on X are read through their official APIs, so they aren't blocked. |
+| `browse` | Use a page like a person: click, fill in, choose, scroll, repeat until something appears. The agent gets the page as text, with a number for everything it can use, then only what each step changed. Optional cookies are declined. |
+| `map_site` | List a site's URLs to find the right page. |
+| `search_site` | Look for something on a whole site. Picks the likeliest pages from its sitemap and `llms.txt`, reads 20 at most, and returns the passages about it. |
+| `read_library` | Look inside a library's newest release on npm, PyPI, crates.io, Go's module proxy, Maven Central or RubyGems, or any public GitHub repository: its code, documentation and changelog. With `since`, shows what changed after the version you use, even without a changelog. |
+| `search_issues` | Find a problem or error message in a GitHub project's issues: the closest ones, how they ended, and the replies most likely to have the fix. |
+| `screenshot` | See how a page looks. |
+| `search_web` | Search the web, or Firecrawl's indexes of code, research, US law and PDFs. Only there if you turn on `FIRECRAWL_CLOUD`; agents usually have their own search. |
+
+Searches match meaning as well as words, so "send a picture" finds "encode the image". That uses [blink-8M](https://huggingface.co/minishlab/blink-8M), a 30 MB model in the image that needs no GPU and is made for English. Questions in scripts such as Korean or Chinese match by words only.
+
+Compared with the official `firecrawl-mcp` 3.47.0 on the same server, in characters the agent has to take in:
+
+| | `firecrawl-mcp` | This server |
+| --- | ---: | ---: |
+| Tool definitions | 177,836 | 5,974 |
+| Find a setting in a long page, with the text around it | 206,626 | 4,957 |
+| Find the pages about a topic | 3,523 | 238 |
+| Find a setting without knowing the page | 210,149 | 4,621 |
+
+Measured in December 2026 on Claude Code's documentation. The last row counts `firecrawl-mcp`'s two calls, to list the pages and read the right one, against one here. Some agents, Claude Code included, load tool definitions only when they need them, so they save less on the first row.
+
+`read_library` exists because search engines and an agent's memory lag behind releases. In a test with GLM 5.3 Flash and 20 questions about recent releases of 12 libraries, it raised the right answers from 13 to 19 or 20, in a third of the calls. The questions were taken from those releases, so expect a smaller gain in daily use.
+
+Firecrawl's [REST API](https://docs.firecrawl.dev/api-reference/v2-introduction) is on the same port, so its SDKs work too, for example `Firecrawl(api_url="http://127.0.0.1:3002", api_key="<token>")` in Python. AI extraction (`json`, `summary`) and the API's browser actions only exist in Firecrawl Cloud; agents have `browse` instead.
+
+## Sites that block it
+
+Firecrawl Local tells sites what it is, and this image doesn't disguise it. What should help:
+
+- Run it at home rather than on a cloud server.
+- Leave its description of its browser alone. The gateway keeps it accurate, because sites distrust a browser that claims to be another one.
+- Prefer `search_site` to reading many pages. It loads as few as it can, reuses them for 15 minutes, and stops when a site says it's too much.
+- Sites that offer an official way in, such as GitHub and Stack Overflow, are read that way without any setup.
+- Set `FIRECRAWL_CLOUD=auto`, and Firecrawl's cloud fetches the pages that still refuse your server. It needs no account, but Firecrawl sees their addresses.
+
+Some sites can't be read honestly without paying or signing in. The agent is told so, and to look elsewhere or ask you.
+
+## Pages behind a login
+
+By default agents aren't signed in anywhere. To let `browse` use an account of yours, export that site's cookies from your browser with an extension that writes `cookies.txt`, save them as `logins/cookies.txt` next to `compose.yaml`, and add this to `compose.override.yaml`:
+
+```yaml
+services:
+  firecrawl-local:
+    environment:
+      BROWSE_COOKIES: /logins/cookies.txt
+    volumes:
+      - ./logins:/logins:ro
+```
+
+Then run `sudo chown -R 10001 logins && sudo chmod -R go= logins`, so that only the server can read them, and `./setup.sh`. Whoever has these cookies has the account, and so does any agent that uses the server. Only add accounts that can't do much harm, and export only the site you mean. Check that the site allows automated use. `read_page` never uses them.
 
 ## Configuration
 
-Set these in the server's `.env`, then run `docker compose up -d` again.
+Set these in the server's `.env`, then run `./setup.sh` again.
 
 | Variable | Default | |
 | --- | --- | --- |
-| `FIRECRAWL_LOCAL_TOKEN` | required | The password every request must send. |
-| `FIRECRAWL_HOSTNAME` | `localhost` | The name your devices use for the server. Requests to any other name are refused; `localhost` and `127.0.0.1` always work. |
-| `FIRECRAWL_BIND_ADDRESS` | `127.0.0.1` | The address to listen on, if you don't use `tailscale serve`. Traffic to it, including the token, isn't encrypted, so use it only on a network you trust. It must exist when Docker starts, so after a reboot its network has to come up before Docker. |
-| `FIRECRAWL_CLOUD` | `off` | `search` sends web searches to Firecrawl Cloud. `auto` sends every request the server can't handle itself, such as Alexandria, agent and file uploads, and pages that block it. |
-| `FIRECRAWL_API_KEY` | | Your Firecrawl key, for those cloud features. Not the same as the `FIRECRAWL_API_KEY` your agents use, which is this server's token. |
+| `FIRECRAWL_LOCAL_TOKEN` | made by `setup.sh` | The password every request must send. |
+| `FIRECRAWL_HOSTNAME` | `localhost` | The name other devices use for the server; `./setup.sh NAME` sets it. Requests to any other name are refused, except `localhost` and `127.0.0.1`. |
+| `FIRECRAWL_BIND_ADDRESS` | `127.0.0.1` | The address to listen on, if you don't use `tailscale serve`. Traffic to it, including the token, isn't encrypted, so use it only on a network you trust. It must exist when Docker starts. |
+| `FIRECRAWL_CLOUD` | `off` | `search` sends web searches to Firecrawl Cloud, [free up to a daily limit](https://www.firecrawl.dev/changelog/firecrawl-local-free-search). `auto` sends every request the server can't handle itself, including pages that block it. |
+| `FIRECRAWL_API_KEY` | | Your Firecrawl key, for higher limits on those cloud features. |
+| `GITHUB_TOKEN` | | Raises GitHub's limit from 60 requests an hour to 5,000, and makes `search_issues` match meaning. Use a [fine-grained token](https://github.com/settings/personal-access-tokens/new) with access to public repositories only: agents can read whatever it can. |
 
 For [other Firecrawl Local settings](https://docs.firecrawl.dev/quickstarts/firecrawl-local#configuration), create `compose.override.yaml` next to `compose.yaml`. Compose merges it in automatically:
 
@@ -98,56 +116,59 @@ For [other Firecrawl Local settings](https://docs.firecrawl.dev/quickstarts/fire
 services:
   firecrawl-local:
     environment:
-      FIRECRAWL_LOCAL_SCROLL: "1"
+      FIRECRAWL_LOCAL_ALLOW_PRIVATE: "true" # read sites on your own network
 ```
 
 ## Updating
 
 ```bash
-git pull && docker compose pull && docker compose up -d
+git pull && ./setup.sh
 ```
+
+This keeps your token and settings, so your agents stay connected.
 
 To update automatically, use an updater such as [Dockhand](https://dockhand.pro) or [What's Up Docker](https://github.com/getwud/wud), and remove old images now and then with `docker image prune`. Updaters only pull the image, so run `git pull` when a [release](https://github.com/jordanstrobing/firecrawl-local-docker/releases) changes `compose.yaml` or `seccomp_profile.json`.
 
 A new image is published within a day of a new Chromium or a Debian update to anything inside it, and three days after a new Firecrawl Local release, so a bad release can be pulled before it reaches you. `latest` is the newest build, `0.1.0` the newest build of that version, and tags like `0.1.0-202611182337` name a single build. To pin or roll back, set `image:` in `compose.override.yaml` to a digest, such as `ghcr.io/jordanstrobing/firecrawl-local-docker@sha256:…`, which no one can change.
 
-Chromium fixes reach Debian, and this image, usually within a few days of Google's release. The [Debian security tracker](https://security-tracker.debian.org/tracker/source-package/chromium) shows the current status.
+Coming from the version that used `firecrawl-mcp` and a skill? It keeps working. To switch, remove them where your agents run, then connect with the command `./setup.sh` prints:
+
+```bash
+npx add-mcp remove firecrawl-local -g && npx skills remove firecrawl-local -g
+```
 
 ## Uninstall
 
-In the repository's folder on the server, then on the machines where your agents run:
-
 ```bash
-docker compose down --volumes
-tailscale serve --tcp 3002 off   # if you did step 2
-npx add-mcp remove firecrawl-local -g
-npx skills remove firecrawl-local -g
+docker compose down --volumes        # on the server, in this folder
+tailscale serve --tcp 3002 off       # if you used Tailscale
+claude mcp remove --scope user firecrawl-local   # where your agents run
+npx add-mcp remove firecrawl-local -g            # the same, for other agents
 ```
 
 ## Troubleshooting
 
+`docker compose logs` shows what the server did, including any restart of Firecrawl Local and why.
+
 | You see | Fix |
 | --- | --- |
-| `401` `UNAUTHORIZED` | The token is missing or doesn't match the server's `.env`. |
-| `403` `HOST_NOT_ALLOWED` | The URL uses a name other than `localhost` or `FIRECRAWL_HOSTNAME`. Use that name, or change `FIRECRAWL_HOSTNAME`. |
-| Agents try Firecrawl search or ask for credits | Another Firecrawl MCP server or skill is installed alongside this one. Remove it, or tell the agent to use `firecrawl-local`. |
-| JavaScript pages fail with `No usable sandbox!` | The container is running without `seccomp_profile.json`. Start it with this repository's `compose.yaml`. In a UI such as Portainer or Unraid, deploy from this Git repository, or put `seccomp_profile.json` next to the compose file. |
+| `401` or `UNAUTHORIZED` | The token is missing or doesn't match the server's `.env`. Run `./setup.sh` to see the right command. |
+| `403` or `HOST_NOT_ALLOWED` | The URL uses a name the server doesn't know. Run `./setup.sh NAME` with that name. |
+| `firecrawl-local` already exists | Remove it first: `claude mcp remove --scope user firecrawl-local`. |
+| Agents ask for Firecrawl credits | Another Firecrawl MCP server or skill is installed too. Remove it, or tell the agent to use `firecrawl-local`. |
+| `No usable sandbox!` on JavaScript pages | The container isn't using `seccomp_profile.json`. Start it with this repository's `compose.yaml`. In Portainer or Unraid, deploy from this Git repository, or put the file next to the compose file. Debian 13's own Docker package (26) can also cause this; install Docker from [its own repository](https://docs.docker.com/engine/install/debian/). |
 
 ## Resources
 
-On a Raspberry Pi 5, the server idles at about 5 MB of memory and stays under 10 MB for ordinary pages. JavaScript pages and screenshots start Chromium: about 110 MB for one page and 140 MB for two at once. The image is about 240 MB to download and 520 MB on disk. Compose caps the server at 2 GiB of memory with no swap.
+The server uses about 45 MB of memory when it starts. JavaScript pages and screenshots start Chromium, which takes about 110 MB for one page and 140 MB for two at once on a Raspberry Pi 5. The image is about 250 MB to download. Compose caps the server at 2 GiB of memory.
 
 ## Security
 
-- **Keep it private.** Never publish the port to the internet; use `tailscale serve` or another private network.
-- **Chromium keeps its sandbox.** [`seccomp_profile.json`](seccomp_profile.json) is Playwright's profile plus `chroot` inside Chromium's sandbox, without `io_uring`. The container runs read-only, as a non-root user, with no capabilities, and the tests check that nothing in it can `chroot` outside the sandbox. Chromium starts without the server's token in its environment.
-- **Your network is off limits.** The server refuses to fetch localhost and private-network addresses, and always refuses link-local and cloud-metadata addresses, including after redirects. `FIRECRAWL_LOCAL_ALLOW_PRIVATE: "true"` in `compose.override.yaml` lifts the first rule; a page with hidden instructions could then steer an agent to your router or other services on your network.
-
-Report vulnerabilities in the image privately, with **Report a vulnerability** on this repository's Security tab. Report vulnerabilities in Firecrawl Local itself to Firecrawl at help@firecrawl.com.
+Keep the port private: never publish it to the internet. The container runs read-only, without root or capabilities, Chromium keeps its sandbox, and nothing in it opens addresses on your own network. [Security](docs/SECURITY.md) explains what this protects against, what it doesn't, and how to report a vulnerability.
 
 ## How it's built
 
-A [daily workflow](.github/workflows/build.yml) checks crates.io and Debian for updates. When something changed, it builds both architectures on native runners and runs the [smoke tests](test/smoke.sh) against the real `compose.yaml`. Only images that pass are published, after checking they're identical to the ones tested, and each comes with a build attestation. To check that an image was built by this repository's workflow from `main`:
+A [daily workflow](.github/workflows/build.yml) checks crates.io and Debian for updates. When something changed, it runs the [gateway's tests](gateway/gateway_test.go), builds both architectures on native runners, and runs the [smoke tests](test/smoke.sh) against the real `compose.yaml`. Only images that pass are published, after checking they're identical to the ones tested, and each comes with a build attestation. To check that an image was built by this repository's workflow from `main`:
 
 ```bash
 gh attestation verify oci://ghcr.io/jordanstrobing/firecrawl-local-docker:latest --repo jordanstrobing/firecrawl-local-docker \
@@ -161,8 +182,10 @@ docker build -t firecrawl-local .
 test/smoke.sh firecrawl-local
 ```
 
+[Product](docs/PRODUCT.md) says what this project is for and how its tools are designed.
+
 ## License
 
-The packaging in this repository is [MIT](LICENSE), and `seccomp_profile.json` is Playwright's, under the [Apache-2.0](licenses/Apache-2.0.txt) license. The image contains Firecrawl Local under the [AGPL-3.0](licenses/AGPL-3.0.txt), with the exact source and every Rust dependency's license at `/usr/share/doc/firecrawl-local/`, and Chromium and Debian packages under their own licenses at `/usr/share/doc/<package>/copyright`. See [NOTICE](licenses/NOTICE).
+The packaging in this repository is [MIT](LICENSE), and `seccomp_profile.json` is based on Docker's, under the [Apache-2.0](licenses/Apache-2.0.txt) license. The image contains Firecrawl Local under the [AGPL-3.0](licenses/AGPL-3.0.txt), with the exact source and every Rust dependency's license at `/usr/share/doc/firecrawl-local/`, the licenses of the gateway's Go modules at `/usr/share/doc/gateway/`, and Chromium and Debian packages under their own licenses at `/usr/share/doc/<package>/copyright`. See [NOTICE](licenses/NOTICE).
 
 This project is unofficial and not affiliated with Firecrawl. Report problems with Firecrawl Local itself [upstream](https://github.com/firecrawl/firecrawl/issues).

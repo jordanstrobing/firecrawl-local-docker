@@ -25,9 +25,8 @@ WORKDIR /src
 COPY gateway/go.mod gateway/go.sum ./
 RUN go mod download
 # The model that lets searches match meaning, at a fixed version.
-ARG MODEL=https://huggingface.co/minishlab/blink-8M/resolve/ba7762055430a762ddaa820f27ce1595a8832783
-ADD --checksum=sha256:9fb42e7cbc2991e70d8b0e617d5cd51a6f8acbef733a1c7ef86b458917ea870c --chmod=644 $MODEL/model.safetensors /out/share/blink-8M/
-ADD --checksum=sha256:37cd76732f3877bd1863b9dbc209984ebd70f8361e4e322f8d06426848e0ced1 --chmod=644 $MODEL/tokenizer.json /out/share/blink-8M/
+ADD --checksum=sha256:9fb42e7cbc2991e70d8b0e617d5cd51a6f8acbef733a1c7ef86b458917ea870c --chmod=644 https://huggingface.co/minishlab/blink-8M/resolve/ba7762055430a762ddaa820f27ce1595a8832783/model.safetensors /out/share/blink-8M/
+ADD --checksum=sha256:37cd76732f3877bd1863b9dbc209984ebd70f8361e4e322f8d06426848e0ced1 --chmod=644 https://huggingface.co/minishlab/blink-8M/resolve/ba7762055430a762ddaa820f27ce1595a8832783/tokenizer.json /out/share/blink-8M/
 ENV GATEWAY_MODEL=/out/share/blink-8M
 COPY gateway/ ./
 RUN go vet ./... && go test ./...

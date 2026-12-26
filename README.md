@@ -68,7 +68,7 @@ Measured in December 2026 on Claude Code's documentation. The last row counts `f
 
 `read_library` exists because search engines and an agent's memory lag behind releases. An agent (GLM 5.3 Flash) with these tools answered 20 questions about recent releases of 12 libraries: 13 right without it, in 5.0 calls each, and 19 or 20 with it, depending on the run, in 1.2 to 1.6. I took the questions from those releases, and some documentation sites weren't reachable in the test, so expect a smaller gain.
 
-The same agent tried 14 tasks for the newer abilities, such as signing in, paging through results, reading a post on X and finding a PyTorch option: 14 right, against 7 with the version before them. Six were on small sites I made for this, so real ones will be harder.
+The same agent tried 14 tasks for the newer abilities, such as signing in, paging through results, reading a post on X and finding a PyTorch option: 13 or 14 right, depending on the run, against 7 with the version before them. Six were on small sites I made for this, so real ones will be harder.
 
 Firecrawl's [REST API](https://docs.firecrawl.dev/api-reference/v2-introduction) is on the same port, so its SDKs work too, for example `Firecrawl(api_url="http://127.0.0.1:3002", api_key="<token>")` in Python. AI extraction (`json`, `summary`) and the API's browser actions only exist in Firecrawl Cloud; agents have `browse` instead.
 

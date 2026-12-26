@@ -659,7 +659,7 @@ func (p *tab) report(ctx context.Context, id string, in browseInput, problem str
 			b.WriteString("Nothing on the page changed.")
 			break
 		}
-		fmt.Fprintf(&b, "New on the page, which is otherwise as before (%d lines went away):\n\n", gone)
+		fmt.Fprintf(&b, "Only this is new. The rest of the page is as you saw it, without %d lines that are gone:\n\n", gone)
 		part, next := clip(shown, 0, pageChars)
 		b.WriteString(part)
 		if next > 0 {

@@ -3,8 +3,10 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -13,6 +15,68 @@ const (
 	maxHeadings = 40
 	maxURLs     = 200
 )
+
+// The first group of each is code, to leave alone.
+var (
+	picture = regexp.MustCompile(code + `|!\[(` + label + `)\]\(` + target + `\)`)
+	anyLink = regexp.MustCompile(code + `|(!?)\[(` + label + `)\]\((` + target + `)\)`)
+	gap     = regexp.MustCompile(code + `|\n(?:[ \t]*\n){2,}`)
+)
+
+const (
+	code   = "(?s)(```.*?(?:```|\\z)|~~~.*?(?:~~~|\\z)|`[^`\n]+`)"
+	label  = `(?:[^\[\]\\]|\\.|\[(?:[^\[\]\\]|\\.)*\])*`
+	target = `[^()\s]*(?:\([^()\s]*\)[^()\s]*)*(?:\s+"[^"\n]*")?`
+)
+
+// lighten leaves out addresses that say nothing to a reader, which can be most
+// of a page's text: those of pictures, of places on the same page and of links
+// without text. Links within the site lose its name.
+func lighten(markdown, address string) string {
+	page, err := url.Parse(address)
+	if err != nil || page.Host == "" {
+		return markdown
+	}
+	page.Fragment = ""
+	site := page.Scheme + "://" + page.Host
+	replace := func(pattern *regexp.Regexp, with func(groups []string) string) {
+		markdown = pattern.ReplaceAllStringFunc(markdown, func(match string) string {
+			groups := pattern.FindStringSubmatch(match)
+			if groups[1] != "" {
+				return match
+			}
+			return with(groups)
+		})
+	}
+	replace(picture, func(groups []string) string {
+		if strings.TrimSpace(groups[2]) == "" {
+			return ""
+		}
+		return "![" + groups[2] + "]"
+	})
+	replace(anyLink, func(groups []string) string {
+		text, to := groups[3], groups[4]
+		says := strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+		if before, _, found := strings.Cut(to, "#"); found && (before == "" || before == page.String()) {
+			if !says { // the mark next to a heading, to copy its address
+				return ""
+			}
+			return groups[2] + text
+		}
+		if strings.TrimSpace(text) == "" {
+			return ""
+		}
+		if strings.TrimSuffix(to, "/") == strings.TrimSuffix(text, "/") {
+			return groups[2] + to
+		}
+		if short, ok := strings.CutPrefix(to, site); ok && strings.HasPrefix(short, "/") {
+			to = short
+		}
+		return groups[2] + "[" + text + "](" + to + ")"
+	})
+	replace(gap, func([]string) string { return "\n\n" })
+	return markdown
+}
 
 // clip returns the part of text that starts at offset and is at most size bytes
 // long, ending at a line break if there's one near the end. next is the offset

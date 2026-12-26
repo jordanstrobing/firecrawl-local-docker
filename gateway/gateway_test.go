@@ -37,6 +37,23 @@ func TestReadingOnFromEachOffsetGivesTheWholePage(t *testing.T) {
 	}
 }
 
+func TestAddressesNoReaderNeedsAreLeftOut(t *testing.T) {
+	for page, want := range map[string]string{
+		"See [setup](https://a.test/setup) and [more](https://b.test/x)":  "See [setup](/setup) and [more](https://b.test/x)",
+		"Fact[[9]](https://a.test/wiki/x_(y)#note-9) and [below](#below)": "Fact[9] and below",
+		"## Usage[¶](#usage)": "## Usage",
+		"[Other](https://a.test/other#part) [top](https://a.test/wiki/x_(y))":        "[Other](/other#part) [top](/wiki/x_(y))",
+		`[![Logo](https://a.test/l.png "Us")](https://a.test/) ![](/dot.gif)[](/x).`: "[![Logo]](/) .",
+		"`[a](#b)` and\n```md\n![x](y.png)\n\n\n\n[a](#b)\n```\n":                    "`[a](#b)` and\n```md\n![x](y.png)\n\n\n\n[a](#b)\n```\n",
+		"[https://b.test](https://b.test/)":                                          "https://b.test/",
+		"One\n\n \n\nTwo [elsewhere](https://a.test.evil.test/x)":                    "One\n\nTwo [elsewhere](https://a.test.evil.test/x)",
+	} {
+		if got := lighten(page, "https://a.test/wiki/x_(y)"); got != want {
+			t.Errorf("%q became %q", page, got)
+		}
+	}
+}
+
 func TestOffsetsPointAtWhatTheyDescribe(t *testing.T) {
 	page := "# One\ntext\n```sh\n# a comment\n```\n## Two\n" + strings.Repeat("ż", 400) + " needle here\n"
 	got := headings(page, 1)
@@ -132,7 +149,7 @@ func fakeEngine(t *testing.T, scrape func(options map[string]any) string) *httpt
 			fmt.Fprintf(w, `{"success":true,"data":%s}`, scrape(options))
 		}
 		if r.URL.Path == "/v2/map" {
-			fmt.Fprint(w, `{"links":[{"url":"https://a.test/about"},{"url":"https://a.test/docs/permissions"}]}`)
+			fmt.Fprint(w, `{"links":[{"url":"https://a.test/about"},{"url":"https://a.test/docs/permissions"},{"url":"https://de.a.test/permissions"}]}`)
 		}
 	}))
 	t.Cleanup(engine.Close)
@@ -263,7 +280,7 @@ func TestMissingPagesSuggestRealOnes(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer, isError := read(t, session, map[string]any{"url": "https://a.test/docs/configure-permissions"})
-	if !isError || !strings.Contains(answer, "https://a.test/docs/permissions") || strings.Contains(answer, "/about") {
+	if !isError || !strings.Contains(answer, "https://a.test/docs/permissions") || strings.Contains(answer, "/about") || strings.Contains(answer, "de.a.test") {
 		t.Errorf("got %q", answer)
 	}
 }

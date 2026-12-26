@@ -93,7 +93,6 @@ expect static-marker-7f3a read_page "{\"url\":\"$site/static.html\"}"
 expect pdf-marker-4b2d read_page "{\"url\":\"$site/document.pdf\"}"
 # The server has to notice on its own that this page needs Chromium.
 expect js-marker-c91e read_page "{\"url\":\"$site/js.html\"}"
-expect js-marker-c91e read_pages "{\"urls\":[\"$site/static.html\",\"$site/js.html\"]}"
 expect /js.html map_site "{\"url\":\"$site/static.html\"}"
 expect js-marker-c91e search_site "{\"url\":\"$site/\",\"find\":\"JS-MARKER\"}"
 expect 'image image/png iVBORw0KGgo' screenshot "{\"url\":\"$site/js.html\"}"

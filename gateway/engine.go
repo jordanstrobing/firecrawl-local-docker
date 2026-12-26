@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,10 @@ func (d *document) problem() string {
 		return "the page came back empty"
 	}
 	return ""
+}
+
+func (d *document) lighten() {
+	d.Markdown = lighten(d.Markdown, cmp.Or(d.Metadata.URL, d.Metadata.SourceURL))
 }
 
 func (e *engine) call(ctx context.Context, method, path string, body, result any) error {
@@ -157,6 +162,9 @@ func (e *engine) scrapeOnce(ctx context.Context, options map[string]any) (*docum
 	if err := e.call(ctx, http.MethodPost, "v2/scrape", options, &answer); err != nil {
 		return nil, err
 	}
+	if options["onlyMainContent"] == true {
+		answer.Data.lighten()
+	}
 	return &answer.Data, nil
 }
 
@@ -182,14 +190,15 @@ func (e *engine) similar(ctx context.Context, missing string) []string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	urls, err := e.links(ctx, u.ResolveReference(&url.URL{Path: "/"}).String(), "")
+	home := u.ResolveReference(&url.URL{Path: "/"}).String()
+	urls, err := e.links(ctx, home, "")
 	if err != nil {
 		return nil
 	}
 	name := words(path.Base(u.Path))
 	var candidates []passage
 	for _, link := range urls {
-		if link != missing && slices.ContainsFunc(words(link), func(w string) bool { return slices.Contains(name, w) }) {
+		if link != missing && strings.HasPrefix(link, home) && slices.ContainsFunc(words(link), func(w string) bool { return slices.Contains(name, w) }) {
 			candidates = append(candidates, passage{text: link})
 		}
 	}

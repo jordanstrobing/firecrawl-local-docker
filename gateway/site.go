@@ -266,6 +266,7 @@ func (e *engine) follow(ctx context.Context, start string, limit int) ([]*docume
 		}
 		if crawl.Status != "scraping" || time.Now().After(deadline) {
 			for _, doc := range crawl.Data {
+				doc.lighten()
 				if lostBrowser(doc.Warning) {
 					e.restart(generation, "it lost its browser") // for the next call
 				}

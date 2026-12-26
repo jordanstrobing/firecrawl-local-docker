@@ -6,7 +6,7 @@ Lets AI agents like Claude Code and Codex read the web through your own hardware
 
 [Firecrawl Local](https://docs.firecrawl.dev/quickstarts/firecrawl-local) is Firecrawl's open-source scraper: it turns web pages, PDFs and Office documents into clean markdown. This project puts it in a locked-down Docker image for `amd64` and `arm64`, with a headless Chromium for JavaScript pages and an [MCP](https://modelcontextprotocol.io) server that agents connect to directly. Thanks to the Firecrawl team for open-sourcing it.
 
-- **Private.** Pages go from the website to your server to your agent. No account, no credits, no rate limit.
+- **Private.** Pages go from the website to your server to your agent. No account and no credits.
 - **Small answers.** Agents ask a long page or a whole site a question and get the passages about it, not all of the text.
 - **One command to connect.** Nothing to install where your agents run.
 - **Recovers by itself.** If Chromium or Firecrawl Local gets stuck, it's restarted.
@@ -43,8 +43,7 @@ Run the command it prints on the device where your agents are. Without Tailscale
 
 | Tool | |
 | --- | --- |
-| `read_page` | Read a page, PDF or Office document. Long ones come in parts, with an outline of the rest. With `find`, returns only the passages about a question, some keywords or exact text. A missing page comes back with the closest real addresses. |
-| `read_pages` | Read up to 10 pages at once. |
+| `read_page` | Read a page, PDF or Office document. Long ones come in parts, with an outline of the rest. With `find`, returns only the passages about a question, some keywords or exact text. Leaves out the addresses of pictures and footnotes, which can be half of a page's text. A missing page comes back with the closest real addresses. |
 | `map_site` | List a site's URLs to find the right page. |
 | `search_site` | Look for something on a whole site. Picks the likeliest pages from its sitemap and `llms.txt`, reads a few at a time until one has the answer, and returns the passages about it. |
 | `screenshot` | See how a page looks. |
@@ -56,7 +55,7 @@ Compared with the official `firecrawl-mcp` 3.47.0 on the same server, in charact
 
 | | `firecrawl-mcp` | This server |
 | --- | ---: | ---: |
-| Tool definitions | 177,836 | 3,719 |
+| Tool definitions | 177,836 | 3,226 |
 | Find a setting in a long page, with the text around it | 206,626 | 4,957 |
 | Find the pages about a topic | 3,523 | 238 |
 | Find a setting without knowing the page | 210,149 | 4,621 |
@@ -92,7 +91,7 @@ For [other Firecrawl Local settings](https://docs.firecrawl.dev/quickstarts/fire
 services:
   firecrawl-local:
     environment:
-      FIRECRAWL_LOCAL_USER_AGENT: "my-reader/1.0"
+      FIRECRAWL_LOCAL_ALLOW_PRIVATE: "true" # read sites on your own network
 ```
 
 ## Updating
@@ -107,18 +106,11 @@ To update automatically, use an updater such as [Dockhand](https://dockhand.pro)
 
 A new image is published within a day of a new Chromium or a Debian update to anything inside it, and three days after a new Firecrawl Local release, so a bad release can be pulled before it reaches you. `latest` is the newest build, `0.1.0` the newest build of that version, and tags like `0.1.0-202611182337` name a single build. To pin or roll back, set `image:` in `compose.override.yaml` to a digest, such as `ghcr.io/jordanstrobing/firecrawl-local-docker@sha256:…`, which no one can change.
 
-Chromium fixes reach Debian, and this image, usually within a few days of Google's release. The [Debian security tracker](https://security-tracker.debian.org/tracker/source-package/chromium) shows the current status.
-
-### From the version with `firecrawl-mcp` and a skill
-
-Agents used to need `firecrawl-mcp`, run by Node.js, and a separate skill. Remove both where your agents run, then update the server as above and connect your agents with the command it prints:
+Coming from the version that used `firecrawl-mcp` and a skill? It keeps working. To switch, remove them where your agents run, then connect with the command `./setup.sh` prints:
 
 ```bash
-npx add-mcp remove firecrawl-local -g
-npx skills remove firecrawl-local -g
+npx add-mcp remove firecrawl-local -g && npx skills remove firecrawl-local -g
 ```
-
-Nothing breaks if you don't: the old MCP server, Firecrawl's SDKs and your `.env` keep working.
 
 ## Uninstall
 
@@ -143,7 +135,7 @@ npx add-mcp remove firecrawl-local -g            # the same, for other agents
 
 ## Resources
 
-Idle, the server uses about 15 MB of memory. JavaScript pages and screenshots start Chromium, about 110 MB for one page and 140 MB for two at once on a Raspberry Pi 5. The image is about 250 MB to download. Compose caps the server at 2 GiB of memory.
+The server uses about 45 MB of memory when it starts. JavaScript pages and screenshots start Chromium, which takes about 110 MB for one page and 140 MB for two at once on a Raspberry Pi 5. The image is about 250 MB to download. Compose caps the server at 2 GiB of memory.
 
 ## Security
 

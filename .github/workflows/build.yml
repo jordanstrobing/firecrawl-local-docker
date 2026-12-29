@@ -13,8 +13,10 @@ on:
     branches: [main]
     paths:
       - Dockerfile
+      - gateway/**
       - .dockerignore
       - licenses/AGPL-3.0.txt
+      - licenses/blink-8M.txt
       - .github/workflows/build.yml
   pull_request:
 

@@ -11,6 +11,7 @@ services:
       FIRECRAWL_LOCAL_TOKEN: ${FIRECRAWL_LOCAL_TOKEN:?set FIRECRAWL_LOCAL_TOKEN in .env}
       FIRECRAWL_CLOUD: ${FIRECRAWL_CLOUD:-off}
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     volumes:
       # Keeps Firecrawl Local's install ID across updates.
       - firecrawl-home:/home/firecrawl
